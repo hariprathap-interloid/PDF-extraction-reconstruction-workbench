@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api } from './api'
 import type { ComparisonResult, DocumentInfo, Extraction, ReconstructionReport } from './types'
 
-export type View = 'upload' | 'extraction' | 'inspector' | 'preview' | 'comparison'
-export const VIEWS: View[] = ['upload', 'extraction', 'inspector', 'preview', 'comparison']
+export type View = 'upload' | 'extraction' | 'inspector' | 'preview' | 'comparison' | 'word'
+export const VIEWS: View[] = ['upload', 'extraction', 'inspector', 'preview', 'comparison', 'word']
 
 function readHash(): { view: View; doc: string | null } {
   const h = window.location.hash.replace(/^#\/?/, '')

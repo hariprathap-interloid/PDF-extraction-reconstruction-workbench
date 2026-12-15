@@ -117,7 +117,7 @@ export interface DocumentInfo {
   pages: PageSummary[]
   supported: boolean
   warnings: string[]
-  status: { uploaded?: boolean; extracted?: boolean; reconstructed?: boolean; compared?: boolean }
+  status: { uploaded?: boolean; extracted?: boolean; reconstructed?: boolean; compared?: boolean; docx?: boolean; docx_compared?: boolean }
 }
 
 export interface ExtractionSummary {
@@ -142,6 +142,32 @@ export interface ReconstructionReport {
   font_strategies: Record<string, string>
   elements_written: Record<string, number>
   elements_skipped: Record<string, number>
+  limitations: Limitation[]
+  inputs_used: string[]
+}
+
+export interface DocxFont {
+  font_id: string
+  pdf_name: string
+  family: string
+  bold: boolean
+  italic: boolean
+  strategy: 'embedded' | 'substitute'
+  embedded_file: string | null
+  subset: boolean
+  cmap_entries: number
+  notes: string[]
+}
+
+export interface DocxReport {
+  document_id: string
+  output_file: string
+  size_bytes: number
+  duration_ms: number
+  page_count: number
+  counts: Record<string, number>
+  skipped: Record<string, number>
+  fonts: DocxFont[]
   limitations: Limitation[]
   inputs_used: string[]
 }

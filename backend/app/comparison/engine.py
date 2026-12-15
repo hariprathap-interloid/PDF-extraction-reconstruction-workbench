@@ -47,7 +47,16 @@ def luminance(img: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
 
 
-def compare_documents(original: Path, regenerated: Path, out_dir: Path, document_id: str, dpi: int = 110, threshold: int = 32) -> ComparisonResult:
+def compare_documents(
+    original: Path,
+    regenerated: Path,
+    out_dir: Path,
+    document_id: str,
+    dpi: int = 110,
+    threshold: int = 32,
+    image_route: str = "comparison",
+) -> ComparisonResult:
+    """image_route: URL segment under /api/pdf/{id}/ that serves this comparison's PNGs."""
     t0 = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
     for f in out_dir.glob("*.png"):
@@ -106,7 +115,7 @@ def compare_documents(original: Path, regenerated: Path, out_dir: Path, document
                     differing_pixels_pct=round(differing / total * 100, 4),
                     ssim=round(s, 5),
                     images={
-                        k: f"/api/pdf/{document_id}/comparison/pages/{i + 1}/{k}.png"
+                        k: f"/api/pdf/{document_id}/{image_route}/pages/{i + 1}/{k}.png"
                         for k in ("original", "regenerated", "heatmap")
                     },
                 )

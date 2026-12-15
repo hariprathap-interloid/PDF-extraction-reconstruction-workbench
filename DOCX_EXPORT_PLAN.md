@@ -1,0 +1,131 @@
+# DOCX Export Plan
+
+Goal: build an editable Word document (.docx) from the extraction alone (the original PDF is never read) that looks as close to the PDF as possible and behaves like a normal Word document. If you add a table row or edit a paragraph, the page reflows.
+
+## Status
+
+- **M1 done.** Code is in `backend/app/docx/`, tests in `backend/tests/test_docx.py`, the UI step is *Word Export*, and user docs are in `DOCX_EXPORT.md`.
+  - Test document: 100% of text spans within 1 pt in Word's render (max 0.08 pt x, 0.24 pt y); no overflow.
+  - Chrome report (Type3 fonts substituted): 70% of text within 1 pt; 2 of 16 sections overflow; mean SSIM 0.83.
+  - W-9: 12% of text within 1 pt; 5 of 6 sections overflow. Its two-column pages interleave line by line, so column/region detection (M4) is needed early.
+  - Font embedding verified in Word with family names that are not installed (`test_word_uses_embedded_fonts`).
+- **Changes from the plan below:**
+  - styles, settings and fontTable are written by one module, `ooxml/parts.py`;
+  - the API uses its own routes (`/docx`, `/docx/compare`, ...) rather than `reconstruct?engine=docx`, because the output is a .docx and its comparison is a Word render;
+  - Word is driven through PowerShell COM, so no pywin32 dependency;
+  - `measure.py` adds a text-placement metric and per-section page alignment (Word reports each section's start page), so overflow does not misalign later pages.
+
+## Decisions
+
+- **Approach 4, hybrid.** Text, tables, lists, headers and footers flow as normal Word content. Objects that genuinely float (logos, decorative shapes, rotated text) are anchored to their paragraph (`relativeFrom="paragraph"`), never to the page, so they move when the content above grows.
+- **Text rewraps naturally.** We don't force a line break at each PDF line ending; Word rewraps paragraphs.
+- **Pages stay aligned.** Each PDF page becomes a Word section with the same page size and margins and ends with a page break.
+- **Hand-written OOXML.** The package is built with `lxml` + `zipfile` (WordprocessingML + DrawingML). python-docx is not used to generate it.
+- **Equations later.** There is no equation (OMML) support yet. The block model has room for an `Equation` block, and `ooxml/math.py` will be added when needed.
+- **Measured, not claimed.** Word (scripted on Windows) converts the .docx to PDF, and the existing comparison engine reports SSIM, % differing pixels and a heatmap.
+
+## Inputs (same rule as the other engines)
+
+- Only the extraction folder: `extraction.json`, `assets/` (fonts, images) and `raw/store/`.
+- The Word engine never opens `original.pdf`. The test `test_docx_engine_never_reads_original` enforces this.
+- Every layout decision is labelled `inferred`. Every fallback or substitution is recorded as a `Limitation`.
+
+## Findings that shaped the plan
+
+| Document | Text spans | Fonts | Graphics |
+|---|---|---|---|
+| Generated test doc | whole lines, no U+FFFD | TrueType, all tables present (cmap, OS/2, name, post) | rectangles, lines, ellipses |
+| IRS W-9 | words and lines | CFF (Type1C): convert to TrueType before embedding | 132 lines and 30 rectangles, so table detection matters |
+| Chrome report | words | all Type3, generic names (`Font4`) | 1,339 rectangles, 121 shadings, 329 images, soft masks |
+
+Microsoft Word is installed and scriptable through COM, so it is the measurement renderer.
+
+## Architecture
+
+```
+extraction folder only
+        │
+        ▼
+1. Layout analysis   → block model (decisions tagged "inferred")
+        │                Section · Paragraph · Run · Table · Row · Cell · Picture · AnchoredShape · (Equation)
+        ▼
+2. OOXML writer      → lxml + zipfile, one writer per block type
+        ▼
+3. Package           → reconstructed.docx + docx report (limitations, decisions)
+        ▼
+4. Measure           → Word → PDF → existing comparison engine
+```
+
+```
+backend/app/docx/
+  model.py        block model (dataclasses)
+  layout.py       reading order, lines, paragraphs, columns
+  tables.py       table detection from ruling lines, rectangles and fills
+  fonts.py        font repair, conversion and embedding (.odttf)
+  engine.py       orchestration and report
+  ooxml/
+    package.py    zip, [Content_Types].xml, relationships
+    document.py   body: sections, paragraphs, runs, tables
+    styles.py     styles.xml, docDefaults
+    fonttable.py  fontTable.xml with embedded fonts
+    settings.py   settings.xml
+    drawing.py    DrawingML pictures and shapes
+    math.py       OMML (later)
+```
+
+## Layout analysis
+
+1. **Pages.** One section per PDF page, with page size from the page boxes and margins from the content extents.
+2. **Reading order.** Find columns from x-gaps, then sort top to bottom within each column. Paint order (`seqno`) is not reading order.
+3. **Lines.** Group spans that share a baseline (origin y and direction).
+4. **Paragraphs.** Start a new paragraph on a large vertical gap, an indent or alignment change, or a font or size change.
+   - Line spacing = the baseline-to-baseline distance (`lineRule="exact"`).
+   - Space before = the measured gap.
+   - Left indent = the x offset from the margin.
+   - First-line indent comes from the first line's x.
+   - Alignment comes from the line extents.
+5. **Tables.** Find grids of horizontal and vertical rules, rectangles and cell fills. Turn each into a `w:tbl` with column widths from the rule x-positions, `trHeight hRule="atLeast"` (rows grow with their content), and cell shading and borders (width, colour, dash) from the paths.
+6. **Lists.** A bullet or number glyph followed by a hanging indent becomes a `numbering.xml` list.
+7. **Headers and footers.** Text repeated at the same position on most pages.
+8. **Rotated or vertical text.** A text box anchored to its paragraph.
+
+## Writing each element
+
+| Content | Word output |
+|---|---|
+| text spans | `w:r` with font, size (half-points), colour, and `w:spacing` matched to the PDF widths |
+| paragraphs | `w:spacing` (exact line, before, after), `w:ind`, `w:tabs`, `w:jc` |
+| tables | `w:tbl` with fixed layout, `w:tblGrid`, borders, `w:shd`, cell margins |
+| images | inline pictures, or pictures anchored to their paragraph; soft masks merged into PNG alpha |
+| simple shapes (rectangles, lines, ellipses) | `wps:wsp` anchored to the paragraph, or paragraph borders and shading |
+| linear and radial gradients | DrawingML `a:gradFill` where possible |
+| clips, blend modes, soft-mask shadows, complex art | fallback: that region rendered as a picture from the PDF regenerated from the raw store (never the original), anchored to its paragraph, recorded as a `Limitation` |
+
+## Fonts
+
+1. **TrueType.** Strip the `ABCDEF+` subset prefix, rebuild the cmap from the extracted glyph data (unicode → gid) where it is missing, and embed.
+2. **CFF/Type1.** Convert the outlines to TrueType with fontTools (`cu2qu`), add cmap, OS/2, name, post and hmtx, and embed.
+3. **Type3.** Convert the CharProc outlines into TrueType glyphs. Until that is built, use a substitute font and record a `Limitation`.
+4. **Embedding.** Obfuscated `.odttf` files in `word/fonts/`, `w:embedRegular` with a `w:fontKey` in `fontTable.xml`, and `w:embedTrueTypeFonts` in the settings.
+5. **Bold and italic.** Don't set `w:b`/`w:i` when the embedded face is already bold or italic, or Word adds a fake bold on top.
+6. **Known limit.** Embedded subset fonts only contain the characters the PDF used. A newly typed character falls back to another font unless the full font is installed. This is reported as a limitation.
+
+## Milestones (each measured with SSIM before moving on)
+
+| # | Scope | Done when |
+|---|---|---|
+| M1 | package writer, sections, paragraphs and runs, embedded TrueType fonts, `engine=docx` API, download button, Word-based measurement | the test doc opens in Word, text matches, SSIM measured |
+| M2 | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
+| M3 | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
+| M4 | lists, headers and footers, multiple columns | corpus documents are structured correctly |
+| M5 | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
+| Later | equations (OMML) | none yet |
+
+## Units
+
+| Unit | Per point | Used for |
+|---|---|---|
+| twips (dxa) | 20 | page size, margins, indents, spacing, table widths |
+| half-points | 2 | font size (`w:sz`) |
+| EMU | 12 700 | DrawingML offsets and extents |
+| eighths of a point | 8 | border width |

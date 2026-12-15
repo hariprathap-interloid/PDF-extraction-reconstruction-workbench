@@ -169,6 +169,32 @@ class ReconstructionReport(BaseModel):
     inputs_used: list[str]
 
 
+class DocxFont(BaseModel):
+    font_id: str  # "font:<xref>"
+    pdf_name: str
+    family: str  # w:rFonts value used in the .docx
+    bold: bool
+    italic: bool
+    strategy: Literal["embedded", "substitute"]
+    embedded_file: Optional[str] = None  # word/fonts/*.odttf
+    subset: bool = False
+    cmap_entries: int = 0  # unicode -> glyph entries in the embedded font
+    notes: list[str] = Field(default_factory=list)
+
+
+class DocxReport(BaseModel):
+    document_id: str
+    output_file: str
+    size_bytes: int
+    duration_ms: float
+    page_count: int  # PDF pages = Word sections
+    counts: dict[str, int]  # paragraphs, runs, tabs, merged lines, ...
+    skipped: dict[str, int]  # extracted elements not written yet (by kind)
+    fonts: list[DocxFont]
+    limitations: list[Limitation]
+    inputs_used: list[str]
+
+
 class PageComparison(BaseModel):
     page: int
     original_size_pt: tuple[float, float]

@@ -11,6 +11,10 @@ data/<doc_id>/
     reconstructed.pdf
     reconstruction.json       ReconstructionReport
     comparison/               renders, heatmaps, comparison.json
+    reconstructed.docx        Word export (built from extraction/ only)
+    docx_report.json          DocxReport
+    docx_render.pdf           the .docx laid out and exported by Microsoft Word (measurement only)
+    docx_comparison/          comparison of docx_render.pdf against the original
 """
 
 from __future__ import annotations

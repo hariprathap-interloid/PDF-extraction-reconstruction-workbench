@@ -1,4 +1,4 @@
-import type { ComparisonResult, DocumentInfo, Element, Engine, Extraction, ExtractionSummary, ReconstructionReport } from './types'
+import type { ComparisonResult, DocumentInfo, DocxReport, Element, Engine, Extraction, ExtractionSummary, ReconstructionReport } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -43,6 +43,13 @@ export const api = {
   compare: (id: string, dpi = 110, threshold = 32) =>
     req<ComparisonResult>(`${base}/${id}/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),
   comparison: (id: string) => req<ComparisonResult>(`${base}/${id}/comparison`),
+  docx: (id: string) => req<DocxReport>(`${base}/${id}/docx`, { method: 'POST' }),
+  docxReport: (id: string) => req<DocxReport>(`${base}/${id}/docx/report`),
+  docxCompare: (id: string, dpi = 110, threshold = 32) =>
+    req<ComparisonResult>(`${base}/${id}/docx/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),
+  docxComparison: (id: string) => req<ComparisonResult>(`${base}/${id}/docx/comparison`),
+  docxDownloadUrl: (id: string) => `${base}/${id}/docx/download`,
+  docxRenderedUrl: (id: string, bust?: string | number) => `${base}/${id}/docx/rendered${bust ? `?v=${bust}` : ''}`,
   originalUrl: (id: string) => `${base}/${id}/original`,
   previewUrl: (id: string, bust?: string | number) => `${base}/${id}/preview${bust ? `?v=${bust}` : ''}`,
   downloadUrl: (id: string) => `${base}/${id}/preview?download=true`,

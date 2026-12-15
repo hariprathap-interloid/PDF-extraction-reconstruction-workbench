@@ -1,14 +1,14 @@
 # CLAUDE.md
 
-PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, regenerate a new PDF from the extraction, and compare the two visually. The original spec is `instraction.md` (sic). User-facing docs are in `README.md` and `RAW_EXTRACTION.md`.
+PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, regenerate a new PDF from the extraction, and compare the two visually. The original spec is `instraction.md` (sic). It also exports an editable Word document (.docx) built from the extraction. User-facing docs are in `README.md`, `RAW_EXTRACTION.md` and `DOCX_EXPORT.md`; the Word export plan and milestones are in `DOCX_EXPORT_PLAN.md`.
 
 ## Run / test (Windows; Bash tool = Git Bash, PowerShell also available)
 
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (6 tests, ~3 s).
-- Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json]` prints SSIM per page. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (11 tests, ~20 s). `test_docx_api` and `test_word_uses_embedded_fonts` drive real Microsoft Word and skip when Word is not installed.
+- Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
 - Python 3.14 venv at `backend/.venv`; pinned deps in `backend/requirements.txt`.
 
@@ -23,12 +23,20 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - Also writes `extraction.json` (Pydantic `ExtractionResult`); the Inspector UI needs it.
 - `reconstruction/raw_engine.py` (**default**): writes a new PDF byte by byte from the raw store (stored objects keep their numbers; new catalog, page tree, pages, content streams, xref), then normalises with qpdf. SSIM 1.0 on the whole local corpus.
 - `reconstruction/engine.py` + `fonts.py`: the JSON engine. Rebuilds operators from elements and re-embeds fonts by glyph id. Known gaps: shadings, patterns, soft masks, Type3 fonts.
+- `docx/` (Word export, see `DOCX_EXPORT_PLAN.md`):
+  - `engine.py` reads only the extraction dir;
+  - `fonts.py` rebuilds a Unicode cmap from the extracted glyphs, embeds TrueType as obfuscated .odttf, and substitutes other fonts with system metrics;
+  - `layout.py` goes from spans to per-line fragments, lines, then paragraphs;
+  - `model.py` holds the blocks;
+  - `ooxml/` holds the lxml writers;
+  - `render.py` drives Word COM through PowerShell (measurement only);
+  - `measure.py` computes text placement.
 - `comparison/engine.py`: PyMuPDF renders at the same DPI; mean/max diff, % differing pixels (max channel diff > threshold, default 32), Gaussian SSIM on luminance, inferno heatmap.
 - `frontend/src`:
   - `lib/store.tsx`: hash routing `#/<view>?doc=<id>`.
   - `lib/api.ts`, `lib/types.ts`: these mirror `schemas.py`, so keep them in sync.
   - `lib/geom.ts`: PyMuPDF space → PDF space → pdf.js viewport.
-  - `views/*`: the 5 steps.
+  - `views/*`: the 6 steps (the last is `WordView.tsx`, Word Export).
   - `components/ui/*`: hand-written shadcn components (no shadcn CLI). Tailwind v4 via `@tailwindcss/vite`, pdf.js v6 (`render({canvas, viewport})`, worker via `?url`).
 
 ## Invariants (don't break)
@@ -41,8 +49,9 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 ## Decisions / user preferences
 
 - The user explicitly wants regeneration **from the raw extraction**, because converting to JSON loses data. Raw is the default engine; the JSON engine is kept as an option. `RAW_EXTRACTION.md` must not mention JSON (user request).
+- Word export (decided 2026-12-15): approach 4 hybrid, meaning flowing paragraphs, real tables and lists, with floating objects anchored to their paragraph (never to the page). Text rewraps naturally (no forced line breaks). Equations (OMML) come later. The OOXML is hand-written with lxml (not python-docx). It is measured by rendering with Microsoft Word.
 - This conflicts with the spec line "do not silently reuse original page content". The user was told and accepted it; the UI and report label which engine was used.
-- Don't commit unless asked; nothing has been committed yet.
+- Don't commit unless asked. Work so far is committed on the `raw-extraction` branch (`main` is the base branch).
 
 ## Gotchas learned
 
@@ -62,6 +71,14 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - `../html-template-studio/pdf2html-ai/projects/_samples/inspection-*.pdf`: Type0 TrueType.
 - `../jobs/143802b24c9d415c8cb86825a2c6c3cf/original.pdf`: Chrome, 16 pages, Type3 fonts, shadings, soft masks.
 - `../output/scanned_report/original.pdf`: must be rejected as scanned.
+
+## Word export gotchas
+
+- A texttrace span is one font state, not one line: it can wrap to the next line or jump a column gutter. `layout.split_glyphs` splits it by glyph origin.
+- PDF TrueType subsets usually have no Unicode cmap (only (1,0)). Word picks glyphs by Unicode, so the cmap is rebuilt from the extracted `glyphs` [unicode, gid].
+- Word with `lineRule=exact` puts the baseline at line top + pitch − descent (font winDescent). Measured to within 0.25 pt.
+- WordprocessingML child order is schema-enforced; `tests/test_docx.py` checks pPr, rPr and sectPr order.
+- `New-Object -ComObject Word.Application` starts a separate hidden Word; it does not touch documents the user has open.
 
 ## Possible next steps
 
