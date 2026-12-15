@@ -15,6 +15,7 @@ absolutely.
 
 from __future__ import annotations
 
+import math
 import re
 import statistics
 from collections import Counter
@@ -22,8 +23,9 @@ from dataclasses import dataclass, field
 
 from ..schemas import Limitation
 from .fonts import FontPlan, FontSet, _system_metrics
-from .model import Block, Cell, DocModel, Paragraph, Run, Section, Table, TabStop
+from .model import Block, Cell, DocModel, Paragraph, Run, Section, Table, TabStop, TextBox
 from .regions import FlowItem, segment
+from .tables import GridTable, find_tables
 
 SLACK = 1.5  # points of extra width given to a single-line / centred paragraph (rounding headroom)
 MIN_WRAP_MARGIN = 0.4  # a merged break must leave at least this much headroom on each side
@@ -448,6 +450,7 @@ def _merge_runs(runs: list[Run]) -> list[Run]:
 
 # --------------------------------------------------------------- sections
 
+CAP_HEIGHT = 0.75  # em: glyph height a shortened line box must keep above the baseline
 SPACER = 1.0  # height of the empty paragraph Word needs around a table (points)
 
 
@@ -459,6 +462,17 @@ def _baseline_offset(line_pitch: float, ascent: float, descent: float) -> float:
 
 def _spacer(before: float = 0.0) -> Paragraph:
     return Paragraph(runs=[], line=SPACER, before=max(0.0, before))
+
+
+MIN_SPACER = 0.1  # smallest exact line Word is given (points; 2 twips)
+
+
+def _gap_spacer(gap: float) -> tuple[Paragraph, float]:
+    """The empty paragraph Word needs before a table, filling a vertical gap:
+    a gap smaller than SPACER gets a shorter line, so the table is not pushed down.
+    Returns the paragraph and the height it takes."""
+    line = max(MIN_SPACER, min(SPACER, gap))
+    return Paragraph(runs=[], line=line, before=max(0.0, gap - line)), max(gap, line)
 
 
 def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
@@ -479,10 +493,21 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
         if cur_y is None:
             start = cur_y = top
         before = top - cur_y
+        if before < -0.01 and not multi:
+            # a one-line paragraph whose line box (font ascent + descent) reaches into
+            # the block above: shorten the exact line height from the top, so the
+            # baseline stays where it is; the glyphs themselves (cap height) still fit
+            floor = CAP_HEIGHT * ls[0].size + ls[0].descent
+            cut = min(-before, max(0.0, pitch - floor))
+            if cut > 0:
+                pitch -= cut
+                before += cut
+                stats["line-boxes-shortened"] += 1
         if before < -0.01:
             stats["overlapping-paragraphs"] += 1
             before = 0.0
         before = max(0.0, before)
+        para_y = cur_y
         cur_y += before + pitch * len(ls)
 
         justify = multi and p.mode == "left" and any(l.ws > 0.3 for l in ls[:-1])
@@ -496,7 +521,7 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
             runs += _line_runs(ln, split_spaces=not justify)
         runs = _merge_runs(runs)
 
-        para = Paragraph(runs=runs, line=pitch, before=before, line_count=len(ls))
+        para = Paragraph(runs=runs, line=pitch, before=before, line_count=len(ls), y=para_y)
         para.source_ids = [r_id for r in runs for r_id in r.source_ids]
         if p.mode == "center" and multi:
             c = _median([l.center for l in ls])
@@ -521,6 +546,108 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
     return out, (start if start is not None else 0.0), (cur_y if cur_y is not None else 0.0)
 
 
+def _bw(b) -> float:
+    """Border width as Word stores it (eighths of a point, 2..96)."""
+    return max(2, min(96, round(b.width * 8))) / 8 if b is not None else 0.0
+
+
+def layout_table(t: GridTable, left: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
+    """A detected table: a spacer paragraph up to its top, then a w:tbl whose
+    rows are at least as tall as in the PDF (they grow with their content).
+    Cell text is laid out like any other area, relative to its row's top."""
+    blocks: list[Block] = []
+    # Word draws a row's top border inside the row, on top of its height, starts
+    # cell content below it and right of the left border, and draws the last row's
+    # bottom border below the table (measured). A PDF rule is centred on its line,
+    # so each Word row boundary sits half a border width above the PDF's.
+    nr = len(t.rows)
+    tb = [max((_bw(tc.borders.get("top")) for tc in row), default=0.0) for row in t.rows]
+    bb = max((_bw(tc.borders.get("bottom")) for tc in t.rows[-1]), default=0.0)
+    e = [t.ys[k] - tb[k] / 2 for k in range(nr)] + [t.ys[nr] - bb / 2]
+    top = e[0]
+    cur = y0
+    if cur is None:
+        cur = top - SPACER
+    start = cur
+    gap = top - cur
+    sp, used = _gap_spacer(gap)
+    sp.y = cur
+    blocks.append(sp)
+    if gap < MIN_SPACER - 0.01:
+        stats["tables-overlapping-above"] += 1
+    shift = cur + used - top  # Word's table top minus the PDF's
+    rows: list[list[Cell]] = []
+    heights: list[float | None] = []
+    for row in t.rows:
+        r = row[0].r
+        min_h = max(1.0, e[r + 1] - e[r] - tb[r])  # trHeight: row height without its top border
+        content_top = e[r] + tb[r]
+        need = min_h
+        cells: list[Cell] = []
+        for tc in row:
+            cx0, cx1 = t.xs[tc.c], t.xs[tc.c + tc.span]
+            b: list[Block] = []
+            if tc.spans and tc.vmerge != "continue":
+                b, _, end = layout_items(segment(tc.spans, stats, depth=1), cx0 + _bw(tc.borders.get("left")), cx1, content_top, stats)
+                if tc.align != "left" and len(b) == 1 and isinstance(b[0], Paragraph) and not b[0].tabs:
+                    # aligned like its column, so a longer value grows away from the aligned edge
+                    p = b[0]
+                    p.align, p.first_line = tc.align, 0.0
+                    if tc.align == "right":
+                        p.left, p.right = 0.0, max(0.0, cx1 - max(s.x1_trim for s in tc.spans))
+                    else:
+                        c = (min(s.x0 for s in tc.spans) + max(s.x1_trim for s in tc.spans)) / 2
+                        p.left, p.right = max(0.0, 2 * (c - cx0) - (cx1 - cx0)), max(0.0, (cx1 - cx0) - 2 * (c - cx0))
+                    stats[f"table-cells-aligned-{tc.align}"] += 1
+                if not tc.vmerge:
+                    need = max(need, end - content_top)
+            cells.append(Cell(width=cx1 - cx0, blocks=b, span=tc.span, vmerge=tc.vmerge, borders=dict(tc.borders), shading=tc.shading))
+        rows.append(cells)
+        heights.append(min_h)
+        shift += need - min_h
+    shift += e[nr] + bb - t.ys[nr]
+    blocks.append(
+        Table(
+            widths=[b - a for a, b in zip(t.xs, t.xs[1:])],
+            rows=rows,
+            indent=t.x0 - left,
+            kind="grid",
+            row_heights=heights,
+            header_rows=t.header_rows,
+            source_ids=sorted(t.path_ids),
+        )
+    )
+    stats["grid-tables"] += 1
+    return blocks, start, t.y1 + shift
+
+
+def _layout_flow_with_tables(items: list, left: float, right: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
+    """Flowing text with tables among it, top to bottom."""
+    tables = sorted((s for s in items if isinstance(s, GridTable)), key=lambda t: t.y0)
+    text = [s for s in items if not isinstance(s, GridTable)]
+    if not tables:
+        return layout_flow(text, left, right, y0, stats)
+    blocks: list[Block] = []
+    cur, start = y0, y0
+    for t in tables:
+        above = [s for s in text if s.baseline - 0.7 * s.size < t.y0]
+        text = [s for s in text if s.baseline - 0.7 * s.size >= t.y0]
+        if above:
+            b, st, end = layout_flow(above, left, right, cur, stats)
+            start = st if start is None else start
+            blocks += b
+            cur = end
+        b, st, end = layout_table(t, left, cur, stats)
+        start = st if start is None else start
+        blocks += b
+        cur = end
+    if text:
+        b, st, end = layout_flow(text, left, right, cur, stats)
+        blocks += b
+        cur = end
+    return blocks, (start if start is not None else 0.0), (cur if cur is not None else 0.0)
+
+
 def layout_items(items: list, left: float, right: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
     """Lay out segmented items top to bottom: runs of flow items as paragraphs,
     region bands as a borderless one-row table (one cell per region)."""
@@ -535,7 +662,7 @@ def layout_items(items: list, left: float, right: float, y0: float | None, stats
             while i < len(items) and isinstance(items[i], FlowItem):
                 spans += items[i].spans
                 i += 1
-            b, st, end = layout_flow(spans, left, right, cur, stats)
+            b, st, end = _layout_flow_with_tables(spans, left, right, cur, stats)
             if start is None:
                 start = st
             blocks += b
@@ -552,15 +679,21 @@ def layout_items(items: list, left: float, right: float, y0: float | None, stats
             if start is None:
                 start = cur
         gap = band_top - cur
-        blocks.append(_spacer(gap - SPACER))
-        content_top = cur + max(gap, SPACER)
+        sp, used = _gap_spacer(gap)
+        sp.y = cur
+        blocks.append(sp)
+        content_top = cur + used
         cells: list[Cell] = []
         ends: list[float] = []
         for r, rr in zip(regions, rights):
             b, _, end = layout_items(r.items, r.x0, rr, content_top, stats)
-            if not b or isinstance(b[-1], Table):
+            if not b:
                 b.append(_spacer())
                 end += SPACER
+            elif isinstance(b[-1], Table):
+                # a cell must end with a paragraph; after a nested table Word gives
+                # that end-of-cell paragraph no height (measured)
+                b.append(_spacer())
             cells.append(Cell(width=rr - r.x0, blocks=b))
             ends.append(end)
         blocks.append(Table(widths=[c.width for c in cells], rows=[cells], indent=regions[0].x0 - left))
@@ -569,41 +702,100 @@ def layout_items(items: list, left: float, right: float, y0: float | None, stats
     return blocks, (start if start is not None else 0.0), (cur if cur is not None else 0.0)
 
 
-def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
+def build_section(page: dict, spans: list, stats: Counter) -> Section:
+    """spans: text fragments and detected tables (GridTable) of one page."""
     x0b, y0b, x1b, y1b = page["cropbox"]
     width, height = x1b - x0b, y1b - y0b
     if not spans:
-        return Section(page["number"], width, height, 36, 36, 36, 36, [Paragraph(runs=[], line=12)])
+        return Section(page["number"], width, height, 36, 36, 36, 36, [Paragraph(runs=[], line=12, y=36.0)])
     margin_l = max(0.0, min(s.x0 for s in spans))
     margin_r = max(0.0, width - max(s.x1 for s in spans) - 2 * SLACK)
     items = segment(spans, stats)
     blocks, start, end = layout_items(items, margin_l, width - margin_r, None, stats)
     if isinstance(blocks[-1], Table):  # the section properties need a paragraph after it
         blocks.append(_spacer())
+        blocks[-1].y = end
         end += SPACER
     margin_t = max(0.0, start)
     margin_b = max(0.0, min(36.0, height - end - 4.0))
     return Section(page["number"], width, height, margin_t, margin_b, margin_l, margin_r, blocks)
 
 
-def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
+def rotated_textbox(e: dict, plan: FontPlan | None, stats: Counter) -> TextBox | None:
+    """Rotated text as a text box: the glyph origins are taken into the text's
+    own frame (x along the writing direction, y down from the baseline), laid
+    out like flowing text there, and the frame is rotated back onto the page."""
+    P = e["properties"]
+    dx, dy = P["direction"]["value"]
+    n = math.hypot(dx, dy) or 1.0
+    dx, dy = dx / n, dy / n
+    glyphs = P["glyphs"]["value"]
+    if not glyphs:
+        return None
+    ox, oy = glyphs[0][2], glyphs[0][3]
+    local = [[g[0], g[1], (g[2] - ox) * dx + (g[3] - oy) * dy, -(g[2] - ox) * dy + (g[3] - oy) * dx, *g[4:]] for g in glyphs]
+    e2 = {**e, "properties": {**P, "glyphs": {"value": local}}}
+    spans = [sp for sp in build_spans(e2, plan) if sp.text.strip()]
+    if not spans:
+        return None
+    # exactly the text's width: the box does not wrap (bodyPr wrap="none"), and Word
+    # pushes the text to the far end of a wider frame at 270 degrees (measured)
+    w = max(sp.x1 for sp in spans)
+    paras, top, bottom = layout_flow(spans, 0.0, w + 2 * SLACK, None, Counter())
+    h = bottom - top
+    # centre of the local frame [0, w] x [top, bottom], mapped back to the page
+    cu, cv = w / 2, (top + bottom) / 2
+    cx, cy = ox + cu * dx - cv * dy, oy + cu * dy + cv * dx
+    stats["text-boxes"] += 1
+    return TextBox(
+        x=cx - w / 2,
+        y=cy - h / 2,
+        w=w,
+        h=h,
+        rotation=math.degrees(math.atan2(dy, dx)) % 360,
+        paragraphs=[b for b in paras if isinstance(b, Paragraph)],
+        seq=e.get("seqno") or 0,
+        source_ids=[e["id"]],
+    )
+
+
+def _pv(e: dict, k: str):
+    x = e["properties"].get(k)
+    return x.get("value") if isinstance(x, dict) else x
+
+
+def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
+    """read: asset reader of the extraction dir (images); raster: fallback.Rasterizer
+    for areas Word cannot draw natively. None leaves them out (reported)."""
+    from .fallback import missing_areas, render_written
+    from .floats import ImageCache, Leftover, anchor, image_picture, path_shape, release_cell_fills, soft_masked
+    from .model import Picture, Shape
+
+    images = ImageCache(data, read) if read else None
+    omitted: list[Leftover] = []  # not written at all
+    pictured: list[Leftover] = []  # written as pictures of their area
     stats: Counter = Counter()
     skipped: Counter = Counter()
     limitations: list[Limitation] = []
     by_page: dict[int, list[dict]] = {}
     for e in data["elements"]:
         by_page.setdefault(e["page"], []).append(e)
+    clips = {e["id"]: e for e in data["elements"] if e["type"] == "clip"}
     sections: list[Section] = []
     size_votes: Counter = Counter()
     family_votes: Counter = Counter()
     for page in data["pages"]:
         pno = page["number"]
         spans: list[Span] = []
-        rotated = 0
+        paths: list[dict] = []
+        others: list[dict] = []
+        boxes: list[TextBox] = []
         for e in by_page.get(pno, []):
             if e["type"] != "text":
-                if e["type"] in ("path", "image", "shading"):
-                    skipped[e["type"]] += 1
+                if e["type"] == "path":
+                    paths.append(e)
+                elif e["type"] in ("image", "shading"):
+                    others.append(e)
                 continue
             P = e["properties"]
             mode = P["render_mode"]["value"]
@@ -611,11 +803,14 @@ def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter,
                 skipped[f"{mode}-text"] += 1
                 continue
             dx, dy = P["direction"]["value"]
-            if abs(dx - 1) > 1e-3 or abs(dy) > 1e-3:
-                skipped["rotated-text"] += 1
-                rotated += 1
-                continue
             plan = fonts.for_element(e)
+            if abs(dx - 1) > 1e-3 or abs(dy) > 1e-3:
+                tb = rotated_textbox(e, plan, stats)
+                if tb is None:
+                    stats["blank-fragments"] += 1  # only spaces
+                else:
+                    boxes.append(tb)
+                continue
             parts = build_spans(e, plan)
             if len(parts) > 1:
                 stats["spans-split-by-position"] += 1
@@ -630,10 +825,6 @@ def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter,
                 size_votes[_hp(s.size)] += len(s.text)
                 family_votes[s.family] += len(s.text)
                 spans.append(s)
-        if rotated:
-            limitations.append(
-                Limitation(scope=f"page:{pno}", category="rotated-text", message=f"{rotated} rotated text span(s) not written yet (anchored text boxes are planned, M3).")
-            )
         if page.get("rotation"):
             limitations.append(
                 Limitation(
@@ -643,21 +834,100 @@ def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter,
                     f"({page['cropbox'][2] - page['cropbox'][0]:.0f}x{page['cropbox'][3] - page['cropbox'][1]:.0f} pt).",
                 )
             )
-        sections.append(build_section(page, spans, stats))
+        x0b, y0b, x1b, y1b = page["cropbox"]
+        tables, spans = find_tables(paths, clips, spans, x1b - x0b, y1b - y0b, stats)
+        used = set().union(*(t.path_ids for t in tables)) if tables else set()
+        stats["paths-in-tables"] += sum(1 for e in paths if e["id"] in used)
+        W, H = x1b - x0b, y1b - y0b
+        masks = [tuple(e["bbox"]) for e in others if e["type"] == "image" and _pv(e, "role") == "soft-mask-content"]
+        floats: list = []
+        left: list[Leftover] = []
+        masked: list[Leftover] = []
+        for e in paths:
+            if e["id"] in used:
+                continue
+            if masks and "fill" in (_pv(e, "paint") or "") and float(_pv(e, "fill_opacity") or 1.0) < 0.5 and soft_masked(e, masks):
+                masked.append(Leftover(e["id"], "path", tuple(e["bbox"]), e.get("seqno") or 0, "translucent fill painted through a soft mask (a shadow)"))
+                continue
+            o = path_shape(e, clips, W, H, stats)
+            if isinstance(o, Leftover):
+                left.append(o)
+            elif o is not None:
+                stats["shapes"] += 1
+                floats.append(o)
+        for e in others:
+            if e["type"] == "shading":
+                left.append(Leftover(e["id"], "shading", tuple(e["bbox"]), e.get("seqno") or 0, "shading (gradient)"))
+                continue
+            if images is None:
+                left.append(Leftover(e["id"], "image", tuple(e["bbox"]), e.get("seqno") or 0, "no asset reader"))
+                continue
+            o = image_picture(e, clips, images, stats)
+            if isinstance(o, Leftover):
+                left.append(o)
+            elif o is not None:
+                floats.append(o)
+        # what has no native Word form: pictures of what the written objects do not reproduce
+        left += masked
+        if left:
+            a = raster.page_rgb(pno, W, H) if raster is not None else None
+            if a is None:
+                omitted += left
+            else:
+                table_shapes = [o for e in paths if e["id"] in used for o in [path_shape(e, clips, W, H, Counter())] if isinstance(o, Shape)]
+                b = render_written(W, H, floats + table_shapes, a.shape[:2])
+                top = max((o.seq for o in floats), default=0) + 1
+                for k, (box, png, px) in enumerate(missing_areas(a, b)):
+                    ids = [o.id for o in left if o.bbox[0] < box[2] and box[0] < o.bbox[2] and o.bbox[1] < box[3] and box[1] < o.bbox[3]]
+                    floats.append(
+                        Picture(
+                            x=box[0], y=box[1], w=box[2] - box[0], h=box[3] - box[1], data=png, ext="png",
+                            seq=top + k, source_ids=ids, name=f"area-p{pno}-{k + 1}.png",
+                        )
+                    )
+                    stats["fallback-pictures"] += 1
+                    stats["fallback-picture-pixels"] += px
+                pictured += left
+        for i, tb in enumerate(boxes):  # rotated text stays above pictures
+            tb.seq = max((o.seq for o in floats), default=0) + 1 + i
+        floats += release_cell_fills(tables, floats, stats)
+        section = build_section(page, [*spans, *tables], stats)
+        floats += boxes
+        anchor(section, floats)
+        stats["floating-objects"] += len(floats)
+        sections.append(section)
+    for (kind, reason), n in sorted(Counter((o.kind, o.reason) for o in omitted).items()):
+        skipped[kind] += n
+        why = f" (rendering failed: {raster.error})" if raster is not None and raster.error else ""
+        limitations.append(Limitation(scope="document", category="not-written", message=f"{n} {kind} element(s) not written: {reason}{why}."))
+    for (kind, reason), n in sorted(Counter((o.kind, o.reason) for o in pictured).items()):
+        stats[f"{kind}-not-native"] += n
+        limitations.append(Limitation(scope="document", category="fallback-picture", message=f"{n} {kind} element(s) not written as Word objects: {reason}."))
+    if pictured:
+        from .fallback import DIFF
+
+        limitations.append(
+            Limitation(
+                scope="document",
+                category="fallback-picture",
+                message=f"What those elements add to the page is written as {stats['fallback-pictures']} transparent picture(s), found by comparing a render "
+                "of the written content with the page regenerated from the raw store (text removed). The pictures hold only the missing pixels "
+                "and move with their paragraph, but they are not editable and do not grow with a table or text around them. Differences fainter "
+                f"than {DIFF}/255 per channel (such as the outer edge of soft shadows) are left out.",
+            )
+        )
     for kind, n in sorted(skipped.items()):
         if kind in ("path", "image", "shading"):
-            limitations.append(
-                Limitation(scope="document", category="not-yet-written", message=f"{n} {kind} element(s) not written yet (tables M2, images/shapes M3).")
-            )
-        elif kind.endswith("-text") and kind != "rotated-text":
+            pass
+        elif kind.endswith("-text"):
             limitations.append(Limitation(scope="document", category="text", message=f"{n} {kind.replace('-', ' ')} span(s) not written (they do not paint)."))
-    if stats["near-white-fragments"]:
+    if stats["near-white-fragments"] and omitted:
         limitations.append(
             Limitation(
                 scope="document",
                 category="text",
-                message=f"{stats['near-white-fragments']} text fragment(s) are white or near-white. They are written, but the fills behind them "
-                "(header bars, table header cells) are not written yet (M2/M3), so they are invisible on a white page.",
+                message=f"{stats['near-white-fragments']} text fragment(s) are white or near-white: they show only on the fill written behind "
+                "them; where that fill is one of the elements not written (see above), they are invisible on the white page.",
             )
         )
     if stats["overlapping-paragraphs"]:

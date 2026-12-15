@@ -20,6 +20,8 @@ from test_pipeline import client, sample_pdf  # noqa: E402,F401  (fixtures)
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
 
 # schema sequence of the children we write (ECMA-376 CT_PPr / CT_RPr / CT_SectPr)
 PPR_ORDER = ["pStyle", "keepNext", "widowControl", "tabs", "spacing", "ind", "jc", "rPr", "sectPr"]
@@ -109,10 +111,25 @@ def test_docx_package_structure(built_docx):
     pg = sections[-1].find(f"{{{W}}}pgSz")
     assert pg.get(f"{{{W}}}orient") == "landscape"
     assert any(l.category == "page-rotation" for l in rep.limitations)
-    # the 90-degree span is reported, not silently dropped
-    assert rep.skipped.get("rotated-text") == 1
-    # white text whose dark fill is not drawn yet is reported
-    assert any("near-white" in l.message for l in rep.limitations)
+    # the 90-degree span becomes a rotated text box
+    assert rep.counts.get("text-boxes") == 1
+    boxes = list(body.iter(f"{{{WPS}}}txbx"))
+    assert len(boxes) == 1 and "".join(boxes[0].itertext()).strip()
+    # images become pictures, each media part referenced; the soft-masked one keeps its alpha
+    assert rep.counts.get("pictures", 0) >= 1 and rep.counts.get("media-parts", 0) >= 1
+    with zipfile.ZipFile(path) as z:
+        media = [n for n in z.namelist() if n.startswith("word/media/")]
+        assert media
+        from PIL import Image
+
+        modes = {Image.open(io.BytesIO(z.read(n))).mode for n in media}
+    assert "RGBA" in modes
+    # every floating object hangs from a paragraph, never from the page
+    anchors = list(body.iter(f"{{{WP}}}anchor"))
+    assert anchors
+    for a in anchors:
+        assert a.find(f"{{{WP}}}positionV").get("relativeFrom") == "paragraph"
+        assert a.find(f"{{{WP}}}positionH").get("relativeFrom") == "margin"
 
 
 def test_docx_fonts_embedded_with_unicode_cmap(built_docx):
@@ -271,3 +288,311 @@ def test_word_renders_columns_in_place(two_column):
     placed = text_placement(data, tmp / "word.pdf")
     assert placed["text_spans_found"] == placed["text_spans_checked"], placed
     assert placed["text_within_1pt_pct"] >= 95.0, placed
+
+
+TCPR_ORDER = ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark"]
+TRPR_ORDER = ["cantSplit", "trHeight", "tblHeader"]
+BORDER_ORDER = ["top", "left", "bottom", "right", "insideH", "insideV"]
+
+
+@pytest.fixture(scope="module")
+def ruled_table(tmp_path_factory):
+    """A ruled 3-column table (header fill, right-aligned numbers, one row whose
+    first two cells are merged), plus decoys that must not become tables: an
+    underlined heading and a vertical accent bar beside it."""
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    tmp = tmp_path_factory.mktemp("ruled")
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    # decoys
+    page.draw_rect(pymupdf.Rect(60, 66, 63, 82), color=None, fill=(0.8, 0.4, 0.2))
+    page.insert_text((70, 80), "Quarterly Figures", fontname="helv", fontsize=14)
+    page.draw_line((70, 86), (300, 86), color=(0, 0, 0), width=1)
+    # table: x 70 | 250 | 400 | 520 ; rows of 22 pt from y 120
+    xs, y0, rh = [70, 250, 400, 520], 120, 22
+    rows = [("Region", "Units", "Revenue"), ("North", "1,204", "88,100"), ("Total of all regions", None, "102,955"), ("South", "982", "14,855")]
+    page.draw_rect(pymupdf.Rect(xs[0], y0, xs[-1], y0 + rh), color=None, fill=(0.15, 0.39, 0.92))
+    for i in range(len(rows) + 1):
+        page.draw_line((xs[0], y0 + i * rh), (xs[-1], y0 + i * rh), color=(0.58, 0.77, 0.99), width=0.75)
+    for x in xs:
+        for i, r in enumerate(rows):
+            if x == xs[1] and r[1] is None:
+                continue  # merged: no rule between the first two cells of this row
+            page.draw_line((x, y0 + i * rh), (x, y0 + (i + 1) * rh), color=(0.58, 0.77, 0.99), width=0.75)
+    for i, (a, b, c) in enumerate(rows):
+        base = y0 + i * rh + 15
+        col = (1, 1, 1) if i == 0 else (0, 0, 0)
+        page.insert_text((xs[0] + 6, base), a, fontname="helv", fontsize=10, color=col)
+        for x_right, text in ((xs[2] - 6, b), (xs[3] - 6, c)):
+            if text:
+                page.insert_text((x_right - pymupdf.get_text_length(text, "helv", 10), base), text, fontname="helv", fontsize=10, color=col)
+    page.insert_text((70, 250), "Text after the table continues in the normal flow.", fontname="helv", fontsize=10)
+    doc.save(tmp / "ruled.pdf")
+    extract_document(tmp / "ruled.pdf", tmp / "extraction", "a" * 32)
+    rep = build_docx(tmp / "extraction", tmp / "out.docx")
+    return tmp, rep
+
+
+def test_docx_ruled_table_becomes_word_table(ruled_table):
+    tmp, rep = ruled_table
+    body = etree.fromstring(zipfile.ZipFile(tmp / "out.docx").read("word/document.xml")).find(f"{{{W}}}body")
+    tbls = body.findall(f"{{{W}}}tbl")
+    assert len(tbls) == 1, "decoys (underline, accent bar) must not become tables"
+    assert rep.counts["grid-tables"] == 1
+    tbl = tbls[0]
+    _check_order(tbl.find(f"{{{W}}}tblPr"), TBLPR_ORDER)
+    assert [round(int(g.get(f"{{{W}}}w")) / 20) for g in tbl.find(f"{{{W}}}tblGrid")] == [180, 150, 120]
+    rows = tbl.findall(f"{{{W}}}tr")
+    assert len(rows) == 4
+    texts = [[" ".join("".join(c.itertext()).split()) for c in r.findall(f"{{{W}}}tc")] for r in rows]
+    assert texts[0] == ["Region", "Units", "Revenue"]
+    assert texts[1] == ["North", "1,204", "88,100"]
+    assert texts[2] == ["Total of all regions", "102,955"]  # merged first two cells
+    for r in rows:
+        trpr = r.find(f"{{{W}}}trPr")
+        _check_order(trpr, TRPR_ORDER)
+        assert trpr.find(f"{{{W}}}trHeight").get(f"{{{W}}}hRule") == "atLeast"
+        for tc in r.findall(f"{{{W}}}tc"):
+            tcpr = tc.find(f"{{{W}}}tcPr")
+            _check_order(tcpr, TCPR_ORDER)
+            _check_order(tcpr.find(f"{{{W}}}tcBorders"), BORDER_ORDER)
+    merged = rows[2].findall(f"{{{W}}}tc")[0].find(f"{{{W}}}tcPr")
+    assert merged.find(f"{{{W}}}gridSpan").get(f"{{{W}}}val") == "2"
+    head = rows[0].findall(f"{{{W}}}tc")[0].find(f"{{{W}}}tcPr")
+    assert head.find(f"{{{W}}}shd").get(f"{{{W}}}fill") == "2663EB"
+    top = rows[1].findall(f"{{{W}}}tc")[1].find(f"{{{W}}}tcPr/{{{W}}}tcBorders/{{{W}}}top")
+    assert top.get(f"{{{W}}}val") == "single" and top.get(f"{{{W}}}sz") == "6" and top.get(f"{{{W}}}color") == "94C4FC"
+    # numbers keep their column's right alignment
+    num = rows[1].findall(f"{{{W}}}tc")[1].find(f"{{{W}}}p/{{{W}}}pPr/{{{W}}}jc")
+    assert num is not None and num.get(f"{{{W}}}val") == "right"
+    # the table's paths are written; only the two decoys are reported as not written
+    # the decoys are written as shapes (floating, anchored), nothing is left out
+    assert rep.counts.get("shapes") == 2
+    assert not [l.message for l in rep.limitations if l.category == "not-written"]
+
+
+def test_word_renders_ruled_table_in_place(ruled_table):
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = ruled_table
+    assert docx_to_pdf(tmp / "out.docx", tmp / "word.pdf") == [1]
+    data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    placed = text_placement(data, tmp / "word.pdf")
+    assert placed["text_spans_found"] == placed["text_spans_checked"], placed
+    assert placed["text_within_1pt_pct"] == 100.0, placed
+    # Word draws the ruled grid where the PDF has it, and the heading's underline (a shape)
+    rules = [d["rect"] for d in pymupdf.open(tmp / "word.pdf")[0].get_drawings() if d["rect"].height < 2 and d["rect"].width > 50]
+    ys = sorted({round(r.y0 + r.height / 2) for r in rules})
+    assert ys == [86, 120, 142, 164, 186, 208], ys
+
+
+def test_word_table_row_added_reflows_page(ruled_table):
+    """Editability: add a row to the table in Word; the text below moves down by
+    about one row and the new row continues the table's formatting."""
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = ruled_table
+    docx_to_pdf(tmp / "out.docx", tmp / "plain.pdf")
+    # as a user does it: cursor in the 'North' row, Insert Rows Below (works on merged tables too)
+    docx_to_pdf(
+        tmp / "out.docx",
+        tmp / "added.pdf",
+        edit="$r = $doc.Tables.Item(1).Range; [void]$r.Find.Execute('North'); $r.Select(); [void]$word.Selection.InsertRowsBelow(1)",
+    )
+
+    def after_y(pdf):
+        page = pymupdf.open(pdf)[0]
+        hit = page.search_for("Text after the table")
+        assert hit, "text after the table missing"
+        return hit[0].y1, sum(1 for d in page.get_drawings() if d["rect"].height < 2 and d["rect"].width > 50)
+
+    y_plain, rules_plain = after_y(tmp / "plain.pdf")
+    y_added, rules_added = after_y(tmp / "added.pdf")
+    assert 18 <= y_added - y_plain <= 26, (y_plain, y_added)  # one 22 pt row
+    assert rules_added > rules_plain  # the new row is ruled like the others
+
+
+# ------------------------------------------------------------ M3: floating objects
+
+
+@pytest.fixture(scope="module")
+def floating(tmp_path_factory):
+    """A header bar with white text, a rounded callout card, a photo with a soft
+    mask (transparent corners), a rotated side note, and an orange pill inside
+    a shaded table cell (Word paints cell shading over objects behind text)."""
+    from PIL import Image, ImageDraw
+
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    tmp = tmp_path_factory.mktemp("floating")
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.draw_rect(pymupdf.Rect(0, 0, 595, 60), color=None, fill=(0.12, 0.23, 0.37))
+    page.insert_text((40, 40), "SITE REPORT", fontname="helv", fontsize=20, color=(1, 1, 1))
+    page.insert_text((40, 100), "Body line one of the introduction.", fontname="helv", fontsize=11)
+    page.insert_text((40, 114), "Body line two of the introduction.", fontname="helv", fontsize=11)
+    page.draw_rect(pymupdf.Rect(40, 150, 300, 220), color=(0.95, 0.66, 0), fill=(1, 0.97, 0.9), width=1, radius=0.15)
+    page.insert_text((55, 190), "Callout text inside the card.", fontname="helv", fontsize=10)
+    im = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse((0, 0, 199, 199), fill=(200, 30, 30, 255))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    page.insert_image(pymupdf.Rect(350, 150, 450, 250), stream=buf.getvalue())
+    page.insert_text((560, 520), "Document ref QF-014", fontname="helv", fontsize=7, rotate=90)
+    # a two-column ruled table with a grey header cell holding an orange pill
+    xs, y0, rh = [40, 240, 440], 300, 24
+    page.draw_rect(pymupdf.Rect(xs[0], y0, xs[-1], y0 + rh), color=None, fill=(0.9, 0.9, 0.9))
+    page.draw_rect(pymupdf.Rect(250, y0 + 5, 300, y0 + 19), color=None, fill=(0.76, 0.39, 0.17), radius=0.4)
+    for i in range(4):
+        page.draw_line((xs[0], y0 + i * rh), (xs[-1], y0 + i * rh), color=(0.5, 0.5, 0.5), width=0.75)
+    for x in xs:
+        page.draw_line((x, y0), (x, y0 + 3 * rh), color=(0.5, 0.5, 0.5), width=0.75)
+    for i, (a, b) in enumerate([("Status", "LIVE"), ("Alpha", "12"), ("Beta", "34")]):
+        page.insert_text((xs[0] + 6, y0 + i * rh + 16), a, fontname="helv", fontsize=10)
+        page.insert_text((xs[1] + 18, y0 + i * rh + 16), b, fontname="helv", fontsize=9 if i == 0 else 10, color=(1, 1, 1) if i == 0 else (0, 0, 0))
+    page.insert_text((40, 420), "Text below everything.", fontname="helv", fontsize=11)
+    pdf = tmp / "floating.pdf"
+    doc.save(pdf)
+    extract_document(pdf, tmp / "extraction", "f" * 32)
+    rep = build_docx(tmp / "extraction", tmp / "out.docx")
+    return tmp, rep
+
+
+def test_docx_floating_objects_written(floating):
+    tmp, rep = floating
+    c = rep.counts
+    assert c.get("pictures") == 1 and c.get("text-boxes") == 1 and c.get("media-parts") == 1
+    assert c.get("shapes", 0) >= 3  # bar, card, pill (table rules and the header fill are the table's)
+    assert c.get("cell-fills-moved-behind-objects") == 1
+    assert not [l.message for l in rep.limitations if l.category in ("not-written", "fallback-picture")]
+    with zipfile.ZipFile(tmp / "out.docx") as z:
+        doc = etree.fromstring(z.read("word/document.xml"))
+        ct = z.read("[Content_Types].xml").decode()
+    assert 'Extension="png"' in ct
+    body = doc.find(f"{{{W}}}body")
+    # the pill's cell has no w:shd any more: its fill is a shape just below the pill
+    shd = [s.get(f"{{{W}}}fill") for s in body.iter(f"{{{W}}}shd")]
+    assert "E6E6E6" not in shd, shd
+    heights = sorted(int(a.get("relativeHeight")) for a in body.iter(f"{{{WP}}}anchor"))
+    assert len(heights) == len(set(heights)), "paint order must be unambiguous"
+
+
+def _word_page(pdf):
+    return pymupdf.open(pdf)[0]
+
+
+def _filled(page, rgb, tol=0.03):
+    return [d["rect"] for d in page.get_drawings() if d.get("fill") and all(abs(a - b) <= tol for a, b in zip(d["fill"], rgb))]
+
+
+def test_word_renders_floating_objects_in_place(floating):
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = floating
+    assert docx_to_pdf(tmp / "out.docx", tmp / "word.pdf") == [1]
+    data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    placed = text_placement(data, tmp / "word.pdf")
+    assert placed["text_spans_found"] == placed["text_spans_checked"], placed
+    assert placed["text_within_1pt_pct"] == 100.0, placed
+    page = _word_page(tmp / "word.pdf")
+
+    def near(r, box, tol=1.0):
+        return all(abs(a - b) <= tol for a, b in zip(tuple(r), box))
+
+    assert any(near(r, (0, 0, 595, 60)) for r in _filled(page, (0.12, 0.23, 0.37))), "header bar"
+    assert any(near(r, (40, 150, 300, 220), 1.5) for r in _filled(page, (1, 0.97, 0.9))), "card"
+    assert any(near(r, (250, 305, 300, 319)) for r in _filled(page, (0.76, 0.39, 0.17))), "pill"
+    # (Word's PDF export also draws rotated text boxes as images: look for the photo by its box)
+    imgs = page.get_image_info()
+    assert any(near(i["bbox"], (350, 150, 450, 250)) and i["width"] == 200 for i in imgs), imgs
+    side = [l for b in page.get_text("rawdict")["blocks"] for l in b.get("lines", []) if abs(l["dir"][1]) > 0.5]
+    assert len(side) == 1
+    o = side[0]["spans"][0]["chars"][0]["origin"]
+    assert abs(o[0] - 560) <= 1 and abs(o[1] - 520) <= 1, o
+
+
+def test_word_objects_move_with_their_paragraph(floating):
+    """Editability: type more words into the paragraph above the card in Word, so
+    it wraps onto more lines; the card, the photo and the text below move down
+    together (anchored to paragraphs, not the page)."""
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = floating
+    docx_to_pdf(tmp / "out.docx", tmp / "plain.pdf")
+    docx_to_pdf(
+        tmp / "out.docx",
+        tmp / "added.pdf",
+        edit="$r = $doc.Content; [void]$r.Find.Execute('two of the introduction.'); $r.InsertAfter(' ' + ('More words typed here. ' * 6))",
+    )
+
+    def where(pdf):
+        page = _word_page(pdf)
+        card = [r for r in _filled(page, (1, 0.97, 0.9)) if r.width > 200]
+        assert card, "card missing"
+        photo = [i["bbox"] for i in page.get_image_info() if i["width"] == 200]
+        return card[0].y0, photo[0][1], page.search_for("Callout text")[0].y0
+
+    a, b = where(tmp / "plain.pdf"), where(tmp / "added.pdf")
+    dy = b[2] - a[2]
+    assert 10 <= dy <= 100, (a, b)  # the paragraph wraps at the PDF line width (about 200 pt): several lines
+    assert abs((b[0] - a[0]) - dy) <= 0.5 and abs((b[1] - a[1]) - dy) <= 0.5, (a, b)
+
+
+def test_docx_fallback_picture_holds_only_missing_content(tmp_path):
+    """A gradient (shading) has no native form: it becomes a transparent picture
+    of its area, found by comparing the written content with the raw-store page.
+    The green rectangle beside it is written as a shape, and is not repeated in
+    any picture."""
+    from PIL import Image
+
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    pdf = pikepdf.new()
+    shading = pikepdf.Dictionary(
+        ShadingType=2,
+        ColorSpace=pikepdf.Name.DeviceRGB,
+        Coords=[300, 0, 500, 0],
+        Function=pikepdf.Dictionary(FunctionType=2, Domain=[0, 1], C0=[0.9, 0.2, 0.1], C1=[0.1, 0.2, 0.9], N=1),
+        Extend=[True, True],
+    )
+    font = pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)
+    content = b"0.2 0.6 0.3 rg 50 692 200 100 re f q 300 692 200 100 re W n /Sh0 sh Q BT /F1 12 Tf 50 600 Td (Gradient test) Tj ET"
+    page = pikepdf.Dictionary(
+        Type=pikepdf.Name.Page,
+        MediaBox=[0, 0, 595, 842],
+        Resources=pikepdf.Dictionary(Shading=pikepdf.Dictionary(Sh0=shading), Font=pikepdf.Dictionary(F1=font)),
+        Contents=pdf.make_stream(content),
+    )
+    pdf.pages.append(pikepdf.Page(page))
+    pdf.save(tmp_path / "gradient.pdf")
+    extract_document(tmp_path / "gradient.pdf", tmp_path / "extraction", "g" * 32)
+    rep = build_docx(tmp_path / "extraction", tmp_path / "out.docx")
+    assert rep.counts.get("shapes") == 1 and rep.counts.get("shading-not-native") == 1
+    assert rep.counts.get("fallback-pictures") == 1
+    assert any("transparent picture" in l.message for l in rep.limitations)
+    assert any(u.startswith("raw/store") for u in rep.inputs_used)
+    with zipfile.ZipFile(tmp_path / "out.docx") as z:
+        doc = etree.fromstring(z.read("word/document.xml"))
+        area = [n for n in z.namelist() if n.startswith("word/media/area-")]
+        assert len(area) == 1
+        im = Image.open(io.BytesIO(z.read(area[0])))
+    assert im.mode == "RGBA"
+    pics = [a for a in doc.iter(f"{{{WP}}}anchor") if a.find(f"{{{WP}}}docPr").get("name").startswith("Picture")]
+    assert len(pics) == 1
+    cx = int(pics[0].find(f"{{{WP}}}extent").get("cx")) / 12700
+    cy = int(pics[0].find(f"{{{WP}}}extent").get("cy")) / 12700
+    assert abs(cx - 200) <= 2 and abs(cy - 100) <= 2, (cx, cy)  # the gradient's area, not the green box's

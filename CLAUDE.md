@@ -7,7 +7,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (13 tests, ~35 s). `test_docx_api`, `test_word_uses_embedded_fonts` and `test_word_renders_columns_in_place` drive real Microsoft Word and skip when Word is not installed.
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (20 tests, ~65 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Milestone snapshots (Word export): `backend/.venv/Scripts/python backend/scripts/snapshot.py <label> [--code=<backend dir>]` writes `snapshots/<label>/` (gitignored): per corpus document the .docx, Word's render, the engine report and metrics. `--compare <A> <B>` writes `snapshots/compare_<A>_vs_<B>.md`. To snapshot an older commit: `git worktree add --detach <dir> <commit>`, pass `--code=<dir>/backend`, then `git worktree remove`. Take one at the end of every milestone; the user compares milestones with them.
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
@@ -29,6 +29,9 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - `fonts.py` rebuilds a Unicode cmap from the extracted glyphs, embeds TrueType as obfuscated .odttf, and substitutes other fonts with system metrics;
   - `layout.py` goes from spans to per-line fragments, lines, then paragraphs;
   - `regions.py` finds columns and side-by-side blocks (written as borderless layout tables);
+  - `tables.py` detects tables from rules and fills (before regions; a table is one solid box there);
+  - `floats.py` turns other paths into shapes and images into pictures, anchors them to body paragraphs, and moves the fill of a shaded cell under an object into a shape;
+  - `fallback.py` compares the raw-engine page (text removed) with a render of the written shapes/pictures/table paths and writes only the missing pixels as transparent pictures (shadings, unresolved images, soft-masked fills);
   - `model.py` holds the blocks;
   - `ooxml/` holds the lxml writers;
   - `render.py` drives Word COM through PowerShell (measurement only);
@@ -69,7 +72,8 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 ## Local regression corpus (outside the repo; read-only, don't copy in)
 
 - `../output/fw9/original.pdf`: CFF fonts, 23 form fields.
-- `../output/inspection_report/original.pdf`: base-14 fonts.
+- `../output/inspection_report/original.pdf`: ReportLab, base-14 fonts, header bars, photos with soft masks, checkboxes, rotated text (snapshot `insp`).
+- `../html-template-studio/pdf2html-ai/projects/20261210-184309-5cd8/original.pdf`: Skia, header bar, logo, rounded callout, tables (snapshot `skia`).
 - `../html-template-studio/pdf2html-ai/projects/_samples/inspection-*.pdf`: Type0 TrueType.
 - `../jobs/143802b24c9d415c8cb86825a2c6c3cf/original.pdf`: Chrome, 16 pages, Type3 fonts, shadings, soft masks.
 - `../output/scanned_report/original.pdf`: must be rejected as scanned.
@@ -82,12 +86,28 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - WordprocessingML child order is schema-enforced; `tests/test_docx.py` checks pPr, rPr and sectPr order.
 - `New-Object -ComObject Word.Application` starts a separate hidden Word; it does not touch documents the user has open.
 - Where Word wraps depends on run widths, so character spacing is fitted to each fragment's total PDF extent, using the metrics of the font Word will actually use (Arial when there is no plan). `w:spacing` is in whole twips, so the rounding error is carried across runs of about 12 characters.
+- Word tables (measured):
+  - a row's top border is drawn on top of `trHeight`, so it is written as height minus that border;
+  - cell content starts inside the top and left borders;
+  - the last row's bottom border adds to the table height;
+  - the empty paragraph that must end a cell after a nested table takes no height.
+  - a border is drawn inside the cell, below the row edge, while a PDF rule is centred on its line, so row edges are placed half a border width above the rule;
+  - exact line heights down to 0.1 pt are honoured (spacer paragraphs);
+  - COM `Rows.Item(n)` fails on tables with vertically merged cells; `Selection.InsertRowsBelow` works.
+- `docx_to_pdf(..., edit=...)` runs PowerShell on the opened document before export; tests use it to edit like a user would.
+- Chrome draws borders as fills: 3 pt edge strips partly painted over by the cell fills, and 0.7 pt gaps between white cell fills over a grey card. Shadows are fills of about 10% opacity. `tables.py` handles all three.
 - Type3 text often has no `resources` link (font_resolution `unresolved`); `FontSet.font_id` maps the name `Type3 (N 0 R)` to `font:N`.
+- Floating objects (measured): `positionV relativeFrom="paragraph"` counts from the paragraph's top including its space before (`Paragraph.y` records it); a rotated shape is positioned by its unrotated frame; 270-degree text moves to the far end of a frame wider than the text (so text boxes are exactly text-wide); cell shading paints over `behindDoc` objects; `wps:wsp` without `mc:AlternateContent` is accepted.
+- Word's PDF export draws rotated text boxes as an image, with the text on top: count pictures by size, not by number.
+- Chrome shadows: a faint fill painted right after a `soft-mask-content` image with the same bbox. `floats.soft_masked` detects it; it is not written as a shape (its visible part lands in a fallback picture).
+- Don't trust shading boxes (±2^31) or Chrome's clip `scope_seqno` (inferred; several chains share a seqno) to locate content: that produced whole-page pictures. The pixel comparison in `fallback.py` does not depend on them.
+- The comparison renders a `/Rotate` page as displayed, while the Word section is unrotated, so SSIM on such pages drops as more graphics are written (test document page 2).
 - Measuring: PDF page i is compared with the first Word page of section i (`measure.align_pages`), so an overflowing section does not shift the later pages.
 
 ## Possible next steps
 
 - Raw engine: optionally carry over annotations/form fields (widget appearance streams) and outlines.
 - JSON engine (if ever needed): rebuild Type3 fonts from CharProcs, then shadings and soft masks. Both need a pikepdf content-stream interpreter for CTM and placement.
+- Extraction: shading elements have no bounded area (bbox ±2^31) and clip `scope_seqno` is unreliable on Chrome output; resolving the real clip per paint op would let shadings become native gradients (`a:gradFill`).
 - Extraction: Type3 text gets `font_resolution: unresolved` and empty `resources`. The docx layer works around it (`FontSet.font_id`); fixing it in the extractor would help the Inspector and the JSON engine too.
 - Frontend bundle is about 830 KB; code-split pdf.js if it matters.

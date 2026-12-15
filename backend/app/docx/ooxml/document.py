@@ -8,7 +8,10 @@ from __future__ import annotations
 from lxml import etree
 
 from ..model import Block, DocModel, Paragraph, Run, Section, Table
+from .drawing import Ids, write_anchored
 from .ns import NSMAP_W, XML, half_points, sub, to_bytes, twips, w
+
+_ids = Ids()  # drawing object ids, unique per document (reset by write_document)
 
 JC = {"left": "left", "center": "center", "right": "right", "both": "both"}
 
@@ -64,7 +67,7 @@ def _ppr(p: etree._Element, para: Paragraph, sect: Section | None) -> None:
                 continue
             seen.add(pos)
             sub(tabs, "tab", val=t.align, pos=pos)
-    sub(ppr, "spacing", before=max(0, twips(para.before)), after=0, line=max(20, twips(para.line)), lineRule="exact")
+    sub(ppr, "spacing", before=max(0, twips(para.before)), after=0, line=max(2, twips(para.line)), lineRule="exact")
     left, right, first = twips(para.left), twips(para.right), twips(para.first_line)
     if left or right or first:
         ind = sub(ppr, "ind", left=left or None, right=right or None)
@@ -101,6 +104,8 @@ def _sect_pr(parent: etree._Element, s: Section) -> None:
 def _paragraph(parent: etree._Element, para: Paragraph, model: DocModel, sect: Section | None = None) -> None:
     p = sub(parent, "p")
     _ppr(p, para, sect)
+    for a in para.floats:
+        write_anchored(p, a, _ids, lambda parent, q: _paragraph(parent, q, model))
     for run in para.runs:
         _run(p, run, model)
 
@@ -124,12 +129,34 @@ def _table(parent: etree._Element, t: Table, model: DocModel) -> None:
     grid = sub(tbl, "tblGrid")
     for x in t.widths:
         sub(grid, "gridCol", w=twips(x))
-    for row in t.rows:
+    for ri, row in enumerate(t.rows):
         tr = sub(tbl, "tr")
+        height = t.row_heights[ri] if ri < len(t.row_heights) else None
+        if height or ri < t.header_rows:
+            trpr = sub(tr, "trPr")
+            if height and twips(height) > 0:
+                sub(trpr, "trHeight", val=twips(height), hRule="atLeast")
+            if ri < t.header_rows:
+                sub(trpr, "tblHeader")
         for cell in row:
             tc = sub(tr, "tc")
+            # CT_TcPr: tcW, gridSpan, vMerge, tcBorders, shd, ...
             tcpr = sub(tc, "tcPr")
             sub(tcpr, "tcW", w=twips(cell.width), type="dxa")
+            if cell.span > 1:
+                sub(tcpr, "gridSpan", val=cell.span)
+            if cell.vmerge:
+                sub(tcpr, "vMerge", val="restart" if cell.vmerge == "restart" else None)
+            if cell.borders:
+                bd = sub(tcpr, "tcBorders")
+                for side in ("top", "left", "bottom", "right"):
+                    b = cell.borders.get(side)
+                    if b is None:
+                        sub(bd, side, val="nil")
+                    else:
+                        sub(bd, side, val=b.style, sz=max(2, min(96, round(b.width * 8))), space=0, color=b.color)
+            if cell.shading:
+                sub(tcpr, "shd", val="clear", color="auto", fill=cell.shading)
             blocks = cell.blocks if cell.blocks and isinstance(cell.blocks[-1], Paragraph) else [*cell.blocks, Paragraph(runs=[], line=1)]
             _blocks(tc, blocks, model)
 
@@ -143,6 +170,8 @@ def _blocks(parent: etree._Element, blocks: list[Block], model: DocModel, last_s
 
 
 def write_document(model: DocModel) -> bytes:
+    global _ids
+    _ids = Ids()
     root = etree.Element(w("document"), nsmap=NSMAP_W)
     body = sub(root, "body")
     last = len(model.sections) - 1

@@ -20,13 +20,19 @@ XSI = "http://www.w3.org/2001/XMLSchema-instance"
 EP = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
 XML = "http://www.w3.org/XML/1998/namespace"
 
-NSMAP_W = {"w": W, "r": R}
+WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+
+NSMAP_W = {"w": W, "r": R, "wp": WP, "a": A, "pic": PIC, "wps": WPS}
 
 REL_OFFICE_DOCUMENT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
 REL_CORE = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
 REL_APP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties"
 REL_STYLES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 REL_SETTINGS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
+REL_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 REL_FONT_TABLE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable"
 REL_FONT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
 

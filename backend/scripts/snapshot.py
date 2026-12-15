@@ -41,6 +41,9 @@ CORPUS = {
     "test": BACKEND / "samples" / "test_document.pdf",
     "w9": REPO.parent / "output" / "fw9" / "original.pdf",
     "chrome": REPO.parent / "jobs" / "143802b24c9d415c8cb86825a2c6c3cf" / "original.pdf",
+    # M3 samples: header bars, logos, rounded callouts, checkboxes, photos with soft masks, rotated text
+    "skia": REPO.parent / "html-template-studio" / "pdf2html-ai" / "projects" / "20261210-184309-5cd8" / "original.pdf",
+    "insp": REPO.parent / "output" / "inspection_report" / "original.pdf",
 }
 
 
@@ -152,7 +155,7 @@ def compare(a: str, b: str) -> None:
         f"- **{a}**: {A['commit'] or A['code_dir']} ({A['created']})",
         f"- **{b}**: {B['commit'] or B['code_dir']} ({B['created']})",
         "",
-        "SSIM includes graphics that are not written yet, so it is low on every page until M2/M3.",
+        "SSIM covers everything on the page: substituted fonts and content the export leaves out (see each report's limitations) lower it. A /Rotate page is compared as displayed against an unrotated Word section.",
     ]
     for doc in sorted(set(A["documents"]) | set(B["documents"])):
         da, db = A["documents"].get(doc, {}), B["documents"].get(doc, {})

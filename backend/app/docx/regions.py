@@ -47,12 +47,19 @@ class RegionsItem:
 Item = Union[FlowItem, RegionsItem]
 
 
+# A detected table (tables.GridTable, ``is_table``) takes part as one solid box.
+
+
+def _is_box(s) -> bool:
+    return getattr(s, "is_table", False)
+
+
 def _top(s) -> float:
-    return s.baseline - BOX_ASCENT * s.size
+    return s.y0 if _is_box(s) else s.baseline - BOX_ASCENT * s.size
 
 
 def _bottom(s) -> float:
-    return s.baseline + BOX_DESCENT * s.size
+    return s.y1 if _is_box(s) else s.baseline + BOX_DESCENT * s.size
 
 
 def strips(spans: list) -> list[list]:
@@ -96,11 +103,12 @@ def _shrink(g: tuple[float, float], spans: list, min_width: float) -> list[tuple
 
 
 def _min_gap(spans: list) -> float:
-    return max(MIN_GUTTER, GUTTER_EM * statistics.median(s.size for s in spans))
+    sizes = [s.size for s in spans if not _is_box(s)]
+    return max(MIN_GUTTER, GUTTER_EM * statistics.median(sizes)) if sizes else MIN_GUTTER
 
 
 def _baselines(spans: list) -> set[float]:
-    return {round(s.baseline * 2) / 2 for s in spans}
+    return {round((s.y1 if _is_box(s) else s.baseline) * 2) / 2 for s in spans}
 
 
 def _partition(spans: list, cuts: list[tuple[float, float]]) -> list[list]:

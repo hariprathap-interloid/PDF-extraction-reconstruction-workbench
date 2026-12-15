@@ -15,12 +15,15 @@ from pathlib import Path
 from ..reconstruction.engine import AssetReader
 from ..schemas import DocxFont, DocxReport, Limitation
 from .fonts import FontSet, obfuscate
+from .fallback import Rasterizer
 from .layout import build_model
-from .model import iter_paragraphs
+from .model import Picture, TextBox, iter_paragraphs
 from .ooxml.document import write_document
-from .ooxml.ns import CT_FONT_TABLE, CT_MAIN, CT_ODTTF, CT_SETTINGS, CT_STYLES, REL_FONT, REL_FONT_TABLE, REL_SETTINGS, REL_STYLES
+from .ooxml.ns import CT_FONT_TABLE, CT_MAIN, CT_ODTTF, CT_SETTINGS, CT_STYLES, REL_FONT, REL_FONT_TABLE, REL_IMAGE, REL_SETTINGS, REL_STYLES
 from .ooxml.package import Package, Rels
 from .ooxml.parts import EmbeddedFace, FontEntry, write_font_table, write_settings, write_styles
+
+MEDIA_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 
 
 def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None) -> DocxReport:
@@ -28,7 +31,11 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     reader = AssetReader(extraction_dir)
     data = json.loads(reader.read("extraction.json"))
     fonts = FontSet(data, reader.read)
-    model, stats, skipped, limitations = build_model(data, fonts)
+    raster = Rasterizer(extraction_dir)
+    try:
+        model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster)
+    finally:
+        raster.close()
 
     pkg = Package()
     pkg.add_default("odttf", CT_ODTTF)
@@ -39,7 +46,9 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     # fonts: embedded faces grouped by family, plus entries for substitutes in use
     font_rels = Rels()
     entries: dict[str, FontEntry] = {}
-    used_families = {run.family for s in model.sections for p in iter_paragraphs(s.blocks) for run in p.runs} | {model.default_family}
+    paras = [p for s in model.sections for p in iter_paragraphs(s.blocks)]
+    paras += [q for p in paras for a in p.floats if isinstance(a.obj, TextBox) for q in a.obj.paragraphs]
+    used_families = {run.family for p in paras for run in p.runs} | {model.default_family}
     font_reports: list[DocxFont] = []
     n = 0
     for plan in fonts.plans.values():
@@ -71,6 +80,20 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
             )
         )
 
+    # pictures: one media part per distinct image, shared by every use
+    media: dict[str, str] = {}
+    for s in model.sections:
+        for p in iter_paragraphs(s.blocks):
+            for a in p.floats:
+                o = a.obj
+                if isinstance(o, Picture):
+                    if o.name not in media:
+                        pkg.add_default(o.name.rsplit(".", 1)[-1], MEDIA_TYPES[o.ext])
+                        pkg.add_part(f"word/media/{o.name}", o.data)
+                        media[o.name] = doc_rels.add(REL_IMAGE, f"media/{o.name}")
+                    o.rel_id = media[o.name]
+    stats["media-parts"] = len(media)
+
     pkg.add_part("word/document.xml", write_document(model), CT_MAIN)
     pkg.add_part("word/styles.xml", write_styles(model), CT_STYLES)
     doc_rels.add(REL_STYLES, "styles.xml")
@@ -87,7 +110,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         Limitation(
             scope="document",
             category="scope",
-            message="DOCX engine: text as flowing paragraphs; side-by-side columns/blocks as borderless layout tables. Tables, images, vector graphics, lists, headers/footers come in later milestones.",
+            message="DOCX engine: text as flowing paragraphs; side-by-side columns/blocks as borderless layout tables; tables detected from ruling lines and cell fills as Word tables (borders, shading, merged cells; columns from the text where only row rules are drawn). Other vector paths as shapes, images as pictures and rotated text as text boxes, each floating behind the text and anchored to its paragraph; what Word cannot draw natively (shadings, unresolved images, soft-masked fills) as transparent pictures of only the pixels the written content misses. Lists, headers/footers come in later milestones.",
         )
     )
     counts = {k: v for k, v in sorted(stats.items())}
@@ -103,5 +126,5 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         skipped=dict(sorted(skipped.items())),
         fonts=font_reports,
         limitations=limitations,
-        inputs_used=reader.used,
+        inputs_used=reader.used + (["raw/store/ (via the raw engine: fallback pictures)"] if raster.used else []),
     )

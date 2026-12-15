@@ -15,6 +15,41 @@ Goal: build an editable Word document (.docx) from the extraction alone (the ori
   - Column detection alone: W-9 12% → 92%, Chrome 70% → 68% (overflow gone). Type3 font linking then took Chrome from 68% to 88%.
   - Open: page 16 fine print on the Chrome report (22 spans placed 56 to 153 pt off). The remaining W-9 offsets are probably from substituted fonts; not checked case by case.
   - Font embedding verified in Word with family names that are not installed (`test_word_uses_embedded_fonts`).
+- **M2 done (tables).** `tables.py` detects tables from rules and fills before region segmentation and writes them as Word tables with borders, shading, merged cells and `atLeast` row heights. A table takes part in column detection as one solid box.
+  - Test document: 100% within 1 pt; mean SSIM 0.886.
+  - W-9: 94% within 1 pt; 7 tables; mean SSIM 0.803.
+  - Chrome report: 95% within 1 pt; 55 tables; mean SSIM 0.883.
+  - **Adding a row in Word reflows the page:**
+    - tested on a synthetic table;
+    - checked by hand on the W-9 form table (inserting a row, or typing into a field, moves the page down 24 pt) and on Chrome's NOI table.
+  - **Beyond the plan:**
+    - columns from the text when only row rules are drawn;
+    - rules drawn as gaps between fills, or as thin edge strips;
+    - translucent fills (shadows) excluded;
+    - right-aligned number columns.
+  - **Open:**
+    - the W-9 EIN boxes are only partly framed;
+    - checkboxes and pills are shapes (M3);
+    - Chrome page 16 fine print.
+- **M3 done (floating objects).** `floats.py` turns paths not used by tables into custom-geometry shapes and images into pictures (soft masks as PNG alpha, rect clips as crops). Rotated text becomes rotated text boxes. `fallback.py` finds what the written objects miss by comparing the raw-store page (text removed) with a render of the written content, and writes only those pixels as transparent pictures. Every object floats behind the text, anchored to the nearest body paragraph above it.
+  - New samples: the Skia "Equipment Inspection Report" (SSIM 0.906 → 0.975) and the ReportLab "Site Inspection Report" (0.895 → 0.985), both 100% text within 1 pt.
+  - Test document 0.886 → 0.922; W-9 0.803 → 0.812; Chrome 0.883 → 0.923. Every page improved except the test document's `/Rotate 90` page (see `DOCX_EXPORT.md`: a measurement artifact).
+  - **Measured in Word:**
+    - `positionV relativeFrom="paragraph"` counts from the paragraph's top including its space before;
+    - `positionH relativeFrom="margin"` adds the offset to the left margin;
+    - a rotated shape is positioned by its unrotated frame;
+    - 270-degree text sits at the far end of a frame wider than the text;
+    - cell shading paints over behind-text objects (such cells' fills become shapes);
+    - Word's PDF export draws rotated text boxes as images.
+  - **Typing above an object moves it with the text** (`test_word_objects_move_with_their_paragraph`).
+  - **Changes from the plan:**
+    - gradients are fallback pictures, not `a:gradFill`, because the extraction has no geometry or colour stops for shadings (`paint_kind` only);
+    - fallback areas come from a pixel comparison, not from the extraction's boxes and clips: shadings have unbounded boxes, and Chrome's inferred clip scopes are wrong for some elements. A first version that pictured each leftover's area produced whole-page pictures duplicating every shape; it was replaced;
+    - pictures are anchored, never inline.
+  - **Open:**
+    - fallback pictures and shapes do not grow with a table that grows around them;
+    - objects inside table cells are anchored to body paragraphs, not to their cell;
+    - the W-9 EIN boxes are still only partly framed.
 - **Changes from the plan below:**
   - styles, settings and fontTable are written by one module, `ooxml/parts.py`;
   - the API uses its own routes (`/docx`, `/docx/compare`, ...) rather than `reconstruct?engine=docx`, because the output is a .docx and its comparison is a Word render;
@@ -67,6 +102,8 @@ backend/app/docx/
   model.py        block model (dataclasses)
   layout.py       reading order, lines, paragraphs, columns
   tables.py       table detection from ruling lines, rectangles and fills
+  floats.py       shapes, pictures, anchoring, cell fills under objects (M3)
+  fallback.py     pictures of areas Word cannot draw, from the raw-store PDF (M3)
   fonts.py        font repair, conversion and embedding (.odttf)
   engine.py       orchestration and report
   ooxml/
@@ -75,7 +112,7 @@ backend/app/docx/
     styles.py     styles.xml, docDefaults
     fonttable.py  fontTable.xml with embedded fonts
     settings.py   settings.xml
-    drawing.py    DrawingML pictures and shapes
+    drawing.py    DrawingML pictures, shapes and text boxes (wp:anchor)
     math.py       OMML (later)
 ```
 
@@ -118,13 +155,13 @@ backend/app/docx/
 
 ## Milestones (each measured with SSIM before moving on)
 
-Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`.
+Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`, `m2` (retaken with the Skia and ReportLab samples added; same code), `m3`.
 
 | # | Scope | Done when |
 |---|---|---|
 | M1 | package writer, sections, paragraphs and runs, embedded TrueType fonts, `engine=docx` API, download button, Word-based measurement | the test doc opens in Word, text matches, SSIM measured |
-| M2 | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
-| M3 | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
+| M2 (done) | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
+| M3 (done) | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
 | M4 | lists, headers and footers (multiple columns done early, see Status) | corpus documents are structured correctly |
 | M5 | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
 | Later | equations (OMML) | none yet |

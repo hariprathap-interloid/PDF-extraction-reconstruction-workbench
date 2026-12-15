@@ -176,7 +176,7 @@ export function WordView() {
 
             {s && cmp && (
               <div className="grid grid-cols-2 gap-2">
-                <Stat label="Mean SSIM" value={s.mean_ssim?.toFixed(4)} tone={ssimTone(s.mean_ssim)} hint="includes graphics not written yet" />
+                <Stat label="Mean SSIM" value={s.mean_ssim?.toFixed(4)} tone={ssimTone(s.mean_ssim)} hint="whole page: substituted fonts and left-out content lower it" />
                 <Stat
                   label="Word pages"
                   value={`${s.word_pages ?? cmp.page_count_regenerated} / ${cmp.page_count_original}`}
