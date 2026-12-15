@@ -9,6 +9,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
 - Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (13 tests, ~35 s). `test_docx_api`, `test_word_uses_embedded_fonts` and `test_word_renders_columns_in_place` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
+- Milestone snapshots (Word export): `backend/.venv/Scripts/python backend/scripts/snapshot.py <label> [--code=<backend dir>]` writes `snapshots/<label>/` (gitignored): per corpus document the .docx, Word's render, the engine report and metrics. `--compare <A> <B>` writes `snapshots/compare_<A>_vs_<B>.md`. To snapshot an older commit: `git worktree add --detach <dir> <commit>`, pass `--code=<dir>/backend`, then `git worktree remove`. Take one at the end of every milestone; the user compares milestones with them.
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
 - Python 3.14 venv at `backend/.venv`; pinned deps in `backend/requirements.txt`.
 

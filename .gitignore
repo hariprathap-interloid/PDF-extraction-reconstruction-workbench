@@ -10,3 +10,5 @@ tmp_out/
 frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo
+# Word export milestone snapshots (backend/scripts/snapshot.py)
+snapshots/

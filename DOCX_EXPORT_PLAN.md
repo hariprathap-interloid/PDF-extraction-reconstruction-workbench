@@ -118,6 +118,8 @@ backend/app/docx/
 
 ## Milestones (each measured with SSIM before moving on)
 
+Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`.
+
 | # | Scope | Done when |
 |---|---|---|
 | M1 | package writer, sections, paragraphs and runs, embedded TrueType fonts, `engine=docx` API, download button, Word-based measurement | the test doc opens in Word, text matches, SSIM measured |
