@@ -8,6 +8,12 @@ Goal: build an editable Word document (.docx) from the extraction alone (the ori
   - Test document: 100% of text spans within 1 pt in Word's render (max 0.08 pt x, 0.24 pt y); no overflow.
   - Chrome report (Type3 fonts substituted): 70% of text within 1 pt; 2 of 16 sections overflow; mean SSIM 0.83.
   - W-9: 12% of text within 1 pt; 5 of 6 sections overflow. Its two-column pages interleave line by line, so column/region detection (M4) is needed early.
+- **Column/region detection done (moved forward from M4, before M2).** `regions.py` segments each page recursively into bands of side-by-side regions; each band is a borderless one-row layout table. Run widths are now fitted to the PDF's total extent, and rounding is carried between runs. Type3 fonts the extractor left unlinked are matched by object number.
+  - Test document: 100% within 1 pt; mean SSIM 0.868.
+  - W-9: 92% within 1 pt; 0 of 6 sections overflow; mean SSIM 0.775.
+  - Chrome report: 88% within 1 pt; 0 of 16 sections overflow; mean SSIM 0.854.
+  - Column detection alone: W-9 12% → 92%, Chrome 70% → 68% (overflow gone). Type3 font linking then took Chrome from 68% to 88%.
+  - Open: page 16 fine print on the Chrome report (22 spans placed 56 to 153 pt off). The remaining W-9 offsets are probably from substituted fonts; not checked case by case.
   - Font embedding verified in Word with family names that are not installed (`test_word_uses_embedded_fonts`).
 - **Changes from the plan below:**
   - styles, settings and fontTable are written by one module, `ooxml/parts.py`;
@@ -117,7 +123,7 @@ backend/app/docx/
 | M1 | package writer, sections, paragraphs and runs, embedded TrueType fonts, `engine=docx` API, download button, Word-based measurement | the test doc opens in Word, text matches, SSIM measured |
 | M2 | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
 | M3 | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
-| M4 | lists, headers and footers, multiple columns | corpus documents are structured correctly |
+| M4 | lists, headers and footers (multiple columns done early, see Status) | corpus documents are structured correctly |
 | M5 | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
 | Later | equations (OMML) | none yet |
 

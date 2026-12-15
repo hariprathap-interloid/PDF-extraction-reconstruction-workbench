@@ -7,7 +7,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (11 tests, ~20 s). `test_docx_api` and `test_word_uses_embedded_fonts` drive real Microsoft Word and skip when Word is not installed.
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (13 tests, ~35 s). `test_docx_api`, `test_word_uses_embedded_fonts` and `test_word_renders_columns_in_place` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
 - Python 3.14 venv at `backend/.venv`; pinned deps in `backend/requirements.txt`.
@@ -27,6 +27,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - `engine.py` reads only the extraction dir;
   - `fonts.py` rebuilds a Unicode cmap from the extracted glyphs, embeds TrueType as obfuscated .odttf, and substitutes other fonts with system metrics;
   - `layout.py` goes from spans to per-line fragments, lines, then paragraphs;
+  - `regions.py` finds columns and side-by-side blocks (written as borderless layout tables);
   - `model.py` holds the blocks;
   - `ooxml/` holds the lxml writers;
   - `render.py` drives Word COM through PowerShell (measurement only);
@@ -79,9 +80,13 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Word with `lineRule=exact` puts the baseline at line top + pitch − descent (font winDescent). Measured to within 0.25 pt.
 - WordprocessingML child order is schema-enforced; `tests/test_docx.py` checks pPr, rPr and sectPr order.
 - `New-Object -ComObject Word.Application` starts a separate hidden Word; it does not touch documents the user has open.
+- Where Word wraps depends on run widths, so character spacing is fitted to each fragment's total PDF extent, using the metrics of the font Word will actually use (Arial when there is no plan). `w:spacing` is in whole twips, so the rounding error is carried across runs of about 12 characters.
+- Type3 text often has no `resources` link (font_resolution `unresolved`); `FontSet.font_id` maps the name `Type3 (N 0 R)` to `font:N`.
+- Measuring: PDF page i is compared with the first Word page of section i (`measure.align_pages`), so an overflowing section does not shift the later pages.
 
 ## Possible next steps
 
 - Raw engine: optionally carry over annotations/form fields (widget appearance streams) and outlines.
 - JSON engine (if ever needed): rebuild Type3 fonts from CharProcs, then shadings and soft masks. Both need a pikepdf content-stream interpreter for CTM and placement.
+- Extraction: Type3 text gets `font_resolution: unresolved` and empty `resources`. The docx layer works around it (`FontSet.font_id`); fixing it in the extractor would help the Inspector and the JSON engine too.
 - Frontend bundle is about 830 KB; code-split pdf.js if it matters.

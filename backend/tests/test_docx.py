@@ -213,3 +213,61 @@ def test_word_uses_embedded_fonts(tmp_path, sample_pdf, monkeypatch):  # noqa: F
     data = __import__("json").loads((tmp_path / "extraction" / "extraction.json").read_text(encoding="utf-8"))
     placed = text_placement(data, tmp_path / "word.pdf")
     assert placed["text_within_1pt_pct"] == 100.0, placed
+
+
+TBLPR_ORDER = ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc",
+               "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook"]
+
+LEFT = "Left column text that wraps over several lines of the narrow column on the page. " * 4
+RIGHT = "Right column words continue here beside the left one, flowing down this column. " * 4
+
+
+@pytest.fixture(scope="module")
+def two_column(tmp_path_factory):
+    """A full-width title above two text columns, drawn with base-14 Helvetica."""
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    tmp = tmp_path_factory.mktemp("cols")
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 80), "Two Column Layout Title Across The Page", fontname="helv", fontsize=16)
+    assert page.insert_textbox(pymupdf.Rect(72, 110, 282, 400), LEFT, fontname="helv", fontsize=10) >= 0
+    assert page.insert_textbox(pymupdf.Rect(313, 110, 523, 400), RIGHT, fontname="helv", fontsize=10) >= 0
+    doc.save(tmp / "cols.pdf")
+    extract_document(tmp / "cols.pdf", tmp / "extraction", "c" * 32)
+    rep = build_docx(tmp / "extraction", tmp / "out.docx")
+    return tmp, rep
+
+
+def test_docx_columns_become_layout_table(two_column):
+    tmp, rep = two_column
+    body = etree.fromstring(zipfile.ZipFile(tmp / "out.docx").read("word/document.xml")).find(f"{{{W}}}body")
+    blocks = [_local(c) for c in body]
+    assert blocks.count("tbl") == 1, blocks
+    # the title is a paragraph above the table, not inside it
+    first_text = "".join(body[0].itertext())
+    assert "Two Column Layout Title" in first_text
+    tbl = body.find(f"{{{W}}}tbl")
+    _check_order(tbl.find(f"{{{W}}}tblPr"), TBLPR_ORDER)
+    cells = tbl.findall(f"{{{W}}}tr/{{{W}}}tc")
+    assert len(cells) == 2
+    left, right = (" ".join("".join(c.itertext()).split()) for c in cells)
+    assert left.startswith("Left column text") and "Right" not in left
+    assert right.startswith("Right column words") and "Left" not in right
+    assert rep.counts["layout-tables"] == 1, rep.counts
+
+
+def test_word_renders_columns_in_place(two_column):
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = two_column
+    starts = docx_to_pdf(tmp / "out.docx", tmp / "word.pdf")
+    assert starts == [1] and pymupdf.open(tmp / "word.pdf").page_count == 1
+    data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    placed = text_placement(data, tmp / "word.pdf")
+    assert placed["text_spans_found"] == placed["text_spans_checked"], placed
+    assert placed["text_within_1pt_pct"] >= 95.0, placed

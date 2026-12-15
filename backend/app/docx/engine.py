@@ -16,6 +16,7 @@ from ..reconstruction.engine import AssetReader
 from ..schemas import DocxFont, DocxReport, Limitation
 from .fonts import FontSet, obfuscate
 from .layout import build_model
+from .model import iter_paragraphs
 from .ooxml.document import write_document
 from .ooxml.ns import CT_FONT_TABLE, CT_MAIN, CT_ODTTF, CT_SETTINGS, CT_STYLES, REL_FONT, REL_FONT_TABLE, REL_SETTINGS, REL_STYLES
 from .ooxml.package import Package, Rels
@@ -38,7 +39,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     # fonts: embedded faces grouped by family, plus entries for substitutes in use
     font_rels = Rels()
     entries: dict[str, FontEntry] = {}
-    used_families = {run.family for s in model.sections for b in s.blocks for run in b.runs} | {model.default_family}
+    used_families = {run.family for s in model.sections for p in iter_paragraphs(s.blocks) for run in p.runs} | {model.default_family}
     font_reports: list[DocxFont] = []
     n = 0
     for plan in fonts.plans.values():
@@ -86,7 +87,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         Limitation(
             scope="document",
             category="scope",
-            message="DOCX engine (M1): text as flowing paragraphs only. Tables, images, vector graphics, lists, headers/footers come in later milestones.",
+            message="DOCX engine: text as flowing paragraphs; side-by-side columns/blocks as borderless layout tables. Tables, images, vector graphics, lists, headers/footers come in later milestones.",
         )
     )
     counts = {k: v for k, v in sorted(stats.items())}

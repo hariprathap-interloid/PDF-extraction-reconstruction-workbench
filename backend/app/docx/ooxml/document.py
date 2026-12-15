@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from lxml import etree
 
-from ..model import DocModel, Paragraph, Run, Section
+from ..model import Block, DocModel, Paragraph, Run, Section, Table
 from .ns import NSMAP_W, XML, half_points, sub, to_bytes, twips, w
 
 JC = {"left": "left", "center": "center", "right": "right", "both": "both"}
@@ -98,18 +98,60 @@ def _sect_pr(parent: etree._Element, s: Section) -> None:
     sub(sp, "cols", space=720)
 
 
+def _paragraph(parent: etree._Element, para: Paragraph, model: DocModel, sect: Section | None = None) -> None:
+    p = sub(parent, "p")
+    _ppr(p, para, sect)
+    for run in para.runs:
+        _run(p, run, model)
+
+
+def _table(parent: etree._Element, t: Table, model: DocModel) -> None:
+    """CT_Tbl: tblPr (schema order), tblGrid, rows. Borderless, zero cell
+    margins, fixed layout: cell widths are the region widths."""
+    tbl = sub(parent, "tbl")
+    pr = sub(tbl, "tblPr")
+    sub(pr, "tblW", w=sum(twips(x) for x in t.widths), type="dxa")
+    if twips(t.indent):
+        sub(pr, "tblInd", w=twips(t.indent), type="dxa")
+    borders = sub(pr, "tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        sub(borders, side, val="nil")
+    sub(pr, "tblLayout", type="fixed")
+    mar = sub(pr, "tblCellMar")
+    for side in ("top", "left", "bottom", "right"):
+        sub(mar, side, w=0, type="dxa")
+    sub(pr, "tblLook", val="0000", firstRow=0, lastRow=0, firstColumn=0, lastColumn=0, noHBand=1, noVBand=1)
+    grid = sub(tbl, "tblGrid")
+    for x in t.widths:
+        sub(grid, "gridCol", w=twips(x))
+    for row in t.rows:
+        tr = sub(tbl, "tr")
+        for cell in row:
+            tc = sub(tr, "tc")
+            tcpr = sub(tc, "tcPr")
+            sub(tcpr, "tcW", w=twips(cell.width), type="dxa")
+            blocks = cell.blocks if cell.blocks and isinstance(cell.blocks[-1], Paragraph) else [*cell.blocks, Paragraph(runs=[], line=1)]
+            _blocks(tc, blocks, model)
+
+
+def _blocks(parent: etree._Element, blocks: list[Block], model: DocModel, last_sect: Section | None = None) -> None:
+    for i, b in enumerate(blocks):
+        if isinstance(b, Table):
+            _table(parent, b, model)
+        else:
+            _paragraph(parent, b, model, last_sect if i == len(blocks) - 1 else None)
+
+
 def write_document(model: DocModel) -> bytes:
     root = etree.Element(w("document"), nsmap=NSMAP_W)
     body = sub(root, "body")
     last = len(model.sections) - 1
     for si, sect in enumerate(model.sections):
         blocks = sect.blocks or [Paragraph(runs=[])]
-        for bi, para in enumerate(blocks):
-            p = sub(body, "p")
-            # a section's properties live in its last paragraph, except the final section's (body-level)
-            _ppr(p, para, sect if (bi == len(blocks) - 1 and si != last) else None)
-            for run in para.runs:
-                _run(p, run, model)
+        if isinstance(blocks[-1], Table):
+            blocks = [*blocks, Paragraph(runs=[], line=1)]
+        # a section's properties live in its last paragraph, except the final section's (body-level)
+        _blocks(body, blocks, model, sect if si != last else None)
     if model.sections:
         _sect_pr(body, model.sections[-1])
     return to_bytes(root)

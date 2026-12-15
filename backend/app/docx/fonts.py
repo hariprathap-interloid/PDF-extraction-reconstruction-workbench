@@ -327,16 +327,20 @@ def obfuscate(program: bytes) -> tuple[bytes, str]:
 # ----------------------------------------------------------------- planner
 
 
+_XREF_NAME = re.compile(r"\((\d+) 0 R\)")
+
+
 class FontSet:
     """Decides, per extracted font, how the .docx renders it."""
 
     def __init__(self, data: dict, read_asset):
         self.plans: dict[str, FontPlan] = {}
+        self.ids = {f["id"] for f in data["fonts"]}
         texts = [e for e in data["elements"] if e["type"] == "text"]
         observed: dict[str, dict[int, int]] = defaultdict(dict)
         span_flags: dict[str, Counter] = defaultdict(Counter)
         for e in texts:
-            fid = e["resources"][0] if e["resources"] else None
+            fid = self.font_id(e)
             if not fid:
                 continue
             P = e["properties"]
@@ -429,6 +433,19 @@ class FontSet:
         if plan.metrics is None:
             plan.notes.append("No local metrics for the substitute family; run widths are not fitted.")
         return plan
+
+    def font_id(self, e: dict) -> str | None:
+        """The text element's font: its resource link, or - when the extractor
+        could not resolve it (Type3 fonts are named "Type3 (N 0 R)") - the font
+        whose id carries that object number."""
+        if e["resources"]:
+            return e["resources"][0]
+        m = _XREF_NAME.search(str(e["properties"].get("font_name", {}).get("value") or ""))
+        fid = f"font:{m.group(1)}" if m else None
+        return fid if fid in self.ids else None
+
+    def for_element(self, e: dict) -> FontPlan | None:
+        return self.get(self.font_id(e))
 
     def get(self, font_id: str | None) -> FontPlan | None:
         return self.plans.get(font_id) if font_id else None

@@ -21,10 +21,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from ..schemas import Limitation
-from .fonts import FontPlan, FontSet
-from .model import DocModel, Paragraph, Run, Section, TabStop
+from .fonts import FontPlan, FontSet, _system_metrics
+from .model import Block, Cell, DocModel, Paragraph, Run, Section, Table, TabStop
+from .regions import FlowItem, segment
 
-SLACK = 1.5  # points of extra width given to a wrapping paragraph (rounding headroom)
+SLACK = 1.5  # points of extra width given to a single-line / centred paragraph (rounding headroom)
+MIN_WRAP_MARGIN = 0.4  # a merged break must leave at least this much headroom on each side
 BASELINE_TOL = 0.3  # spans whose baselines differ by < 0.3 x size share a line
 TAB_GAP = 1.0  # gap > TAB_GAP x size (smaller of the two spans) becomes a tab
 SPACE_GAP = 0.1  # gap > SPACE_GAP x size inserts a space
@@ -56,24 +58,31 @@ class Span:
     ws: float  # extra spacing on spaces, beyond cs (points)
     first_word: float  # width of the first word (PDF points)
     seq: int
+    x1_trim: float = 0.0  # right edge without trailing spaces
 
     @property
     def family(self) -> str:
         return self.plan.family if self.plan else "Arial"
 
+    @property
+    def metrics(self):
+        # no plan: Word renders the run in the default family (Arial)
+        return self.plan.metrics if self.plan else _system_metrics("Arial", False, False)
+
     def word_adv(self, ch: str) -> float | None:
-        if self.plan and self.plan.metrics:
-            a = self.plan.metrics.advances.get(ord(ch))
+        m = self.metrics
+        if m:
+            a = m.advances.get(ord(ch))
             if a is not None:
-                return a * _hp(self.size) / self.plan.metrics.upm
+                return a * _hp(self.size) / m.upm
         return None
 
     def descent(self) -> float:
-        m = self.plan.metrics if self.plan else None
+        m = self.metrics
         return m.descent(self.size) if m else DEFAULT_DESCENT * self.size
 
     def ascent(self) -> float:
-        m = self.plan.metrics if self.plan else None
+        m = self.metrics
         return m.ascent(self.size) if m else DEFAULT_ASCENT * self.size
 
 
@@ -97,6 +106,7 @@ class Line:
     baseline: float
     x0: float
     x1: float
+    x1_trim: float  # right edge without trailing spaces
     size: float  # dominant span size
     family: str
     has_tab: bool
@@ -112,14 +122,24 @@ class Line:
 
     @property
     def center(self) -> float:
-        return (self.x0 + self.x1) / 2
+        return (self.x0 + self.x1_trim) / 2
+
+    @property
+    def width_trim(self) -> float:
+        return self.x1_trim - self.x0
 
 
 @dataclass
 class Para:
     lines: list[Line]
     mode: str = "left"  # left | center | right (until 2 lines, provisional)
-    needs: list[float] = field(default_factory=list)  # width needed to pull the next word up, per break
+    needs: list[float] = field(default_factory=list)  # right edge (or width, centred) needed to pull the next word up, per break
+
+    def wrap_edge(self) -> float:
+        """Right edge (centred: width) for Word: halfway between the longest line and the
+        smallest edge at which a next word would have fitted, for the most headroom both ways."""
+        content = max((l.width_trim if self.mode == 'center' else l.x1_trim) for l in self.lines)
+        return (content + min(self.needs)) / 2 if self.needs else content + SLACK
 
 
 def _median(v: list[float], default: float = 0.0) -> float:
@@ -171,8 +191,17 @@ def build_span(e: dict, plan: FontPlan | None, glyphs: list, sid: str) -> Span:
             continue
         extra = (b[2] - a[2]) - adv
         (ws_vals if a[0] == 32 else cs_vals).append(extra)
-    cs = _median(cs_vals, float(P.get("char_spacing", {}).get("value", 0.0) or 0.0))
-    ws = _median(ws_vals, cs) - cs if ws_vals else 0.0
+    # Word spacing relative to character spacing comes from the glyph gaps; the
+    # character spacing itself is fitted to the fragment's total extent (last
+    # glyph's advance included), so the width Word lays out equals the PDF's -
+    # it decides where Word wraps - also for 1-glyph fragments and substitutes.
+    ws = statistics.fmean(ws_vals) - statistics.fmean(cs_vals) if ws_vals and cs_vals else 0.0
+    word_total = 0.0
+    for g in glyphs:
+        adv = tmp.word_adv(chr(g[0])) if g[0] > 0 else None
+        word_total += adv if adv is not None else (g[4] or 0.0)
+    n_sp = sum(1 for g in glyphs if g[0] == 32)
+    cs = ((x1 - x0) - word_total - ws * n_sp) / len(glyphs)
     # first word width (for the forced-break test)
     fw = x1 - x0
     for i, g in enumerate(glyphs):
@@ -182,6 +211,11 @@ def build_span(e: dict, plan: FontPlan | None, glyphs: list, sid: str) -> Span:
     col = P.get("color_hex", {}).get("value")
     tmp.color = col[1:].upper() if col else None
     tmp.cs, tmp.ws, tmp.first_word = cs, ws, fw
+    tmp.x1_trim = x1
+    for g in reversed(glyphs):
+        if g[0] != 32:
+            tmp.x1_trim = g[2] + (g[4] if g[4] is not None else 0.0)
+            break
     return tmp
 
 
@@ -229,6 +263,7 @@ def _make_line(g: list[Span], stats: Counter) -> Line:
         baseline=dom.baseline,
         x0=g[0].x0,
         x1=g[-1].x1,
+        x1_trim=max(s.x1_trim for s in g),
         size=dom.size,
         family=dom.family,
         has_tab=has_tab,
@@ -293,14 +328,15 @@ def _can_join(p: Para, ln: Line) -> bool:
     # forced-break test: the next line's first word must not fit on the previous line
     # (same right boundary / wrap width that build_section gives the paragraph)
     lines = p.lines + [ln]
+    # Word ignores trailing spaces when it fits a line, so trimmed edges are compared.
     if mode == "center":
-        need = last.width + _space_w(last) + ln.first_word
-        limit = max(x.width for x in lines) + 2 * SLACK
+        need = last.width_trim + _space_w(last) + ln.first_word
+        content = max(x.width_trim for x in lines)
     else:
-        need = last.x1 + _space_w(last) + ln.first_word
-        limit = max(x.x1 for x in lines) + SLACK
+        need = last.x1_trim + _space_w(last) + ln.first_word
+        content = max(x.x1_trim for x in lines)
     needs = p.needs + [need]
-    if not all(n > limit + 0.5 for n in needs):
+    if min(needs) <= content + 2 * MIN_WRAP_MARGIN:
         return False
     p.mode, p.needs = mode, needs
     return True
@@ -335,15 +371,53 @@ def _run(s: Span, text: str, spacing: float, base_line: float) -> Run:
     )
 
 
+WS_SPLIT = 0.25  # extra word spacing (points) worth separate space runs
+
+
+def _tw(v: float) -> float:
+    """Round to what w:spacing can store (twips)."""
+    return round(v * 20) / 20
+
+
+CHUNK = 12  # characters per run when spacing is error-diffused
+
+
+def _chunks(text: str) -> list[str]:
+    """Split at spaces into pieces of about CHUNK characters (spaces kept)."""
+    out, cur = [], ""
+    for word in re.findall(r"\S+\s*|\s+", text):
+        if cur and len(cur) + len(word) > CHUNK:
+            out.append(cur)
+            cur = ""
+        cur += word
+    return out + ([cur] if cur else [])
+
+
 def _span_runs(s: Span, base_line: float, split_spaces: bool) -> list[Run]:
-    if not split_spaces or abs(s.ws) < 0.05 or " " not in s.text:
-        return [_run(s, s.text, s.cs, base_line)]
-    out: list[Run] = []
-    for part in re.split(r"( +)", s.text):
-        if not part:
-            continue
-        out.append(_run(s, part, s.cs + s.ws if part.startswith(" ") else s.cs, base_line))
-    return out
+    """Runs for one fragment, so that Word places every word where the PDF has it.
+
+    split_spaces=False (justified): Word stretches the spaces itself; only the
+    character spacing is written. Otherwise large word spacing gets its own
+    space runs, small word spacing is folded into the character spacing.
+    w:spacing is stored in twips, so per-character rounding would add up along
+    the line: each piece gets the rounded spacing that keeps the running total
+    exact (error diffusion), which also bounds the error inside the line."""
+    text = s.text
+    n_sp = text.count(" ")
+    if not split_spaces or not n_sp:
+        return [_run(s, text, s.cs, base_line)]
+    if abs(s.ws) >= WS_SPLIT:
+        pieces = [(t, s.cs + s.ws if t.startswith(" ") else s.cs) for t in re.split(r"( +)", text) if t]
+    else:
+        per = s.cs + s.ws * n_sp / len(text)
+        pieces = [(t, per) for t in _chunks(text)]
+    runs, exact, written = [], 0.0, 0.0
+    for t, sp in pieces:
+        exact += sp * len(t)
+        tw = _tw((exact - written) / len(t))
+        written += tw * len(t)
+        runs.append(_run(s, t, tw, base_line))
+    return runs
 
 
 def _line_runs(ln: Line, split_spaces: bool) -> list[Run]:
@@ -374,28 +448,28 @@ def _merge_runs(runs: list[Run]) -> list[Run]:
 
 # --------------------------------------------------------------- sections
 
+SPACER = 1.0  # height of the empty paragraph Word needs around a table (points)
+
 
 def _baseline_offset(line_pitch: float, ascent: float, descent: float) -> float:
     """Distance from the top of an exact-height Word line to its baseline.
-    Word keeps the descent at the bottom of the line box."""
+    Word keeps the descent at the bottom of the line box (measured)."""
     return line_pitch - descent
 
 
-def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
-    x0b, y0b, x1b, y1b = page["cropbox"]
-    width, height = x1b - x0b, y1b - y0b
-    if not spans:
-        return Section(page["number"], width, height, 36, 36, 36, 36, [Paragraph(runs=[], line=12)])
+def _spacer(before: float = 0.0) -> Paragraph:
+    return Paragraph(runs=[], line=SPACER, before=max(0.0, before))
+
+
+def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
+    """Flowing paragraphs in the area [left, right]. y0 = where the previous
+    block ended (None: start at the first line's own top). Returns blocks,
+    start y and end y, as Word will lay them out."""
     lines = build_lines(spans, stats)
     paras = group_paragraphs(lines, stats)
-    margin_l = max(0.0, min(ln.x0 for ln in lines))
-    text_right = max(ln.x1 for ln in lines)
-    margin_r = max(0.0, width - text_right - 2 * SLACK)
-    area_right = width - margin_r
-
-    out: list[Paragraph] = []
-    cur_y: float | None = None  # bottom of the previous paragraph, as Word will lay it out
-    margin_t = 0.0
+    out: list[Block] = []
+    cur_y = y0
+    start = y0
     for p in paras:
         ls = p.lines
         multi = len(ls) > 1
@@ -403,14 +477,12 @@ def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
         off = _baseline_offset(pitch, max(l.ascent for l in ls), max(l.descent for l in ls))
         top = ls[0].baseline - off
         if cur_y is None:
-            margin_t = max(0.0, top)
+            start = cur_y = top
+        before = top - cur_y
+        if before < -0.01:
+            stats["overlapping-paragraphs"] += 1
             before = 0.0
-            cur_y = margin_t
-        else:
-            before = top - cur_y
-            if before < 0:
-                stats["overlapping-paragraphs"] += 1
-                before = 0.0
+        before = max(0.0, before)
         cur_y += before + pitch * len(ls)
 
         justify = multi and p.mode == "left" and any(l.ws > 0.3 for l in ls[:-1])
@@ -418,7 +490,7 @@ def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
         for i, ln in enumerate(ls):
             if i:
                 prev_text = runs[-1].text if runs else ""
-                if not prev_text.endswith((" ", "-", "­")):
+                if not prev_text.endswith((" ", "-", "\u00ad")):
                     ref = next(pc.span for pc in ln.pieces if pc.span)
                     runs.append(_run(ref, " ", ref.cs, ln.baseline))
             runs += _line_runs(ln, split_spaces=not justify)
@@ -428,26 +500,90 @@ def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
         para.source_ids = [r_id for r in runs for r_id in r.source_ids]
         if p.mode == "center" and multi:
             c = _median([l.center for l in ls])
-            w = max(l.width for l in ls) + 2 * SLACK
+            w = p.wrap_edge()
             para.align = "center"
-            para.left = c - w / 2 - margin_l
-            para.right = area_right - (c + w / 2)
+            para.left = c - w / 2 - left
+            para.right = right - (c + w / 2)
         elif p.mode == "right" and multi:
             para.align = "right"
-            para.left = min(l.x0 for l in ls) - SLACK - margin_l
-            para.right = area_right - max(l.x1 for l in ls)
+            para.left = min(l.x0 for l in ls) - SLACK - left
+            para.right = right - max(l.x1 for l in ls)
         else:
             para.align = "both" if justify else "left"
             ref_x = ls[1].x0 if multi else ls[0].x0
-            para.left = ref_x - margin_l
+            para.left = ref_x - left
             para.first_line = ls[0].x0 - ref_x
-            para.right = area_right - (max(l.x1 for l in ls) + SLACK) if multi else 0.0
-            para.tabs = [TabStop(pos=pc.tab_pos - margin_l) for l in ls for pc in l.pieces if pc.kind == "tab"]
+            para.right = min(right - p.wrap_edge(), right - max(l.x1_trim for l in ls)) if multi else 0.0
+            para.tabs = [TabStop(pos=pc.tab_pos - left) for l in ls for pc in l.pieces if pc.kind == "tab"]
         stats["paragraphs"] += 1
         stats["runs"] += len(runs)
         out.append(para)
-    margin_b = max(0.0, min(36.0, height - cur_y - 4.0))
-    return Section(page["number"], width, height, margin_t, margin_b, margin_l, margin_r, out)
+    return out, (start if start is not None else 0.0), (cur_y if cur_y is not None else 0.0)
+
+
+def layout_items(items: list, left: float, right: float, y0: float | None, stats: Counter) -> tuple[list[Block], float, float]:
+    """Lay out segmented items top to bottom: runs of flow items as paragraphs,
+    region bands as a borderless one-row table (one cell per region)."""
+    blocks: list[Block] = []
+    cur = y0
+    start = y0
+    i = 0
+    while i < len(items):
+        it = items[i]
+        if isinstance(it, FlowItem):
+            spans: list[Span] = []
+            while i < len(items) and isinstance(items[i], FlowItem):
+                spans += items[i].spans
+                i += 1
+            b, st, end = layout_flow(spans, left, right, cur, stats)
+            if start is None:
+                start = st
+            blocks += b
+            cur = end
+            continue
+        i += 1
+        regions = it.regions
+        rights = [regions[k + 1].x0 for k in range(len(regions) - 1)] + [max(regions[-1].x1 + 2 * SLACK, right)]
+        # pass 1: where each region's content naturally starts
+        tops = [layout_items(r.items, r.x0, rr, None, Counter())[1] for r, rr in zip(regions, rights)]
+        band_top = min(tops)
+        if cur is None:
+            cur = band_top - SPACER
+            if start is None:
+                start = cur
+        gap = band_top - cur
+        blocks.append(_spacer(gap - SPACER))
+        content_top = cur + max(gap, SPACER)
+        cells: list[Cell] = []
+        ends: list[float] = []
+        for r, rr in zip(regions, rights):
+            b, _, end = layout_items(r.items, r.x0, rr, content_top, stats)
+            if not b or isinstance(b[-1], Table):
+                b.append(_spacer())
+                end += SPACER
+            cells.append(Cell(width=rr - r.x0, blocks=b))
+            ends.append(end)
+        blocks.append(Table(widths=[c.width for c in cells], rows=[cells], indent=regions[0].x0 - left))
+        stats["layout-tables"] += 1
+        cur = max(ends)
+    return blocks, (start if start is not None else 0.0), (cur if cur is not None else 0.0)
+
+
+def build_section(page: dict, spans: list[Span], stats: Counter) -> Section:
+    x0b, y0b, x1b, y1b = page["cropbox"]
+    width, height = x1b - x0b, y1b - y0b
+    if not spans:
+        return Section(page["number"], width, height, 36, 36, 36, 36, [Paragraph(runs=[], line=12)])
+    margin_l = max(0.0, min(s.x0 for s in spans))
+    margin_r = max(0.0, width - max(s.x1 for s in spans) - 2 * SLACK)
+    items = segment(spans, stats)
+    blocks, start, end = layout_items(items, margin_l, width - margin_r, None, stats)
+    if isinstance(blocks[-1], Table):  # the section properties need a paragraph after it
+        blocks.append(_spacer())
+        end += SPACER
+    margin_t = max(0.0, start)
+    margin_b = max(0.0, min(36.0, height - end - 4.0))
+    return Section(page["number"], width, height, margin_t, margin_b, margin_l, margin_r, blocks)
 
 
 def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
@@ -479,7 +615,7 @@ def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter,
                 skipped["rotated-text"] += 1
                 rotated += 1
                 continue
-            plan = fonts.get(e["resources"][0] if e["resources"] else None)
+            plan = fonts.for_element(e)
             parts = build_spans(e, plan)
             if len(parts) > 1:
                 stats["spans-split-by-position"] += 1
@@ -529,8 +665,8 @@ def build_model(data: dict, fonts: FontSet) -> tuple[DocModel, Counter, Counter,
             Limitation(
                 scope="document",
                 category="layout",
-                message=f"{stats['overlapping-paragraphs']} paragraph(s) overlap the one above in the PDF (side-by-side columns or overprint); "
-                "placed below it instead. Column detection is planned (M4).",
+                message=f"{stats['overlapping-paragraphs']} paragraph(s) overlap the one above in the PDF (overprint, or side-by-side text "
+                "that region detection did not separate); placed below it instead.",
             )
         )
     model = DocModel(

@@ -58,7 +58,25 @@ class Paragraph:
     source_ids: list[str] = field(default_factory=list)
 
 
-Block = Union[Paragraph]
+@dataclass
+class Cell:
+    width: float
+    blocks: list["Block"] = field(default_factory=list)
+
+
+@dataclass
+class Table:
+    """A borderless layout table (side-by-side regions: columns, cards) or,
+    from M2, a real table. Cells grow with their content, so the page reflows."""
+
+    widths: list[float]  # grid columns (points)
+    rows: list[list[Cell]]
+    indent: float = 0.0  # from the containing area's left edge
+    kind: str = "layout"  # layout | grid (M2)
+    source_ids: list[str] = field(default_factory=list)
+
+
+Block = Union[Paragraph, Table]
 
 
 @dataclass
@@ -77,6 +95,16 @@ class Section:
     @property
     def landscape(self) -> bool:
         return self.width > self.height
+
+
+def iter_paragraphs(blocks: list[Block]):
+    for b in blocks:
+        if isinstance(b, Table):
+            for row in b.rows:
+                for cell in row:
+                    yield from iter_paragraphs(cell.blocks)
+        else:
+            yield b
 
 
 @dataclass
