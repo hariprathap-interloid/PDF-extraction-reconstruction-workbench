@@ -26,7 +26,7 @@ export default function App() {
         </div>
         <div className="leading-tight">
           <div className="text-sm font-semibold">PDF Extraction &amp; Reconstruction Workbench</div>
-          <div className="text-muted-foreground text-[11px]">extract → JSON → rebuild → measure</div>
+          <div className="text-muted-foreground text-[11px]">extract → raw store / JSON → rebuild → measure</div>
         </div>
         <div className="ml-auto flex min-w-0 items-center gap-2 text-xs">
           {doc ? (
@@ -78,7 +78,7 @@ export default function App() {
             )
           })}
           <div className="text-muted-foreground mt-auto hidden px-2 text-[10px] leading-relaxed md:block">
-            Regenerated PDFs are written from extracted JSON + assets only. The original is used for visual reference.
+            Regenerated PDFs are built from the extraction (raw store by default, or JSON + assets). The original is used only as the comparison reference.
           </div>
         </nav>
         <main className="min-w-0 flex-1 overflow-hidden">

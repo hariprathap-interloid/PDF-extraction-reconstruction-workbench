@@ -1,6 +1,6 @@
 """Run upload -> extract -> reconstruct -> compare on a PDF without the API.
 
-Usage: python scripts/pipeline.py input.pdf [work_dir]
+Usage: python scripts/pipeline.py input.pdf [work_dir] [--engine=raw|json]
 """
 import shutil
 import sys
@@ -12,7 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.comparison.engine import compare_documents  # noqa: E402
 from app.extraction.engine import extract_document  # noqa: E402
 from app.reconstruction.engine import reconstruct  # noqa: E402
+from app.reconstruction.raw_engine import reconstruct_raw  # noqa: E402
 from app.services.upload import inspect_pdf  # noqa: E402
+
+
+ENGINE = "raw"
 
 
 def main(src: str, work: str) -> None:
@@ -31,7 +35,7 @@ def main(src: str, work: str) -> None:
     print(f"extract: {ex.stats['element_counts']} fonts={len(ex.fonts)} images={len(ex.images)} {time.perf_counter()-t:.2f}s")
     for f in ex.fonts:
         print(f"   font {f.xref} {f.name} {f.subtype}/{f.file_ext} -> {f.strategy} {f.notes}")
-    rep = reconstruct(w / "extraction", w / "reconstructed.pdf")
+    rep = (reconstruct if ENGINE == "json" else reconstruct_raw)(w / "extraction", w / "reconstructed.pdf")
     print(f"reconstruct: written={rep.elements_written} skipped={rep.elements_skipped} {rep.duration_ms}ms")
     for l in rep.limitations[:15]:
         print("   lim:", l.scope, l.message[:140])
@@ -42,4 +46,8 @@ def main(src: str, work: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "../tmp_out/run")
+    args = [a for a in sys.argv[1:] if not a.startswith("--engine=")]
+    for a in sys.argv[1:]:
+        if a.startswith("--engine="):
+            ENGINE = a.split("=", 1)[1]
+    main(args[0], args[1] if len(args) > 1 else "../tmp_out/run")

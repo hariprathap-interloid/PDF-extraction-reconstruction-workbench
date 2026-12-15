@@ -59,10 +59,17 @@ def test_full_api_pipeline(client, sample_pdf):
     page_els = client.get(f"/api/pdf/{doc}/pages/1/elements").json()
     assert page_els and all(e["page"] == 1 for e in page_els)
 
+    # JSON engine
+    r = client.post(f"/api/pdf/{doc}/reconstruct?engine=json")
+    assert r.status_code == 200, r.text
+    assert r.json()["engine"] == "json"
+
+    # raw engine (default)
     r = client.post(f"/api/pdf/{doc}/reconstruct")
     assert r.status_code == 200, r.text
     rep = r.json()
-    assert all(not p.endswith("original.pdf") for p in rep["inputs_used"])
+    assert rep["engine"] == "raw"
+    assert all(p.startswith("raw/store/") for p in rep["inputs_used"])
     assert client.get(f"/api/pdf/{doc}/preview").headers["content-type"] == "application/pdf"
 
     r = client.post(f"/api/pdf/{doc}/compare")
@@ -114,6 +121,44 @@ def test_reconstruction_never_reads_original(tmp_path, sample_pdf, monkeypatch):
     monkeypatch.setattr(pikepdf, "open", real_pike)
     assert rep.elements_written["text"] > 20
     assert all(u.startswith("assets/") or u == "extraction.json" for u in rep.inputs_used)
+
+
+def test_raw_engine_never_reads_original(tmp_path, sample_pdf, monkeypatch):
+    """Raw engine: rebuild from a copy of raw/store only, original deleted, PDF opens blocked."""
+    from app.extraction.engine import extract_document
+    from app.reconstruction.raw_engine import reconstruct_raw
+
+    work = tmp_path / "work"
+    work.mkdir()
+    shutil.copy(sample_pdf, work / "original.pdf")
+    extract_document(work / "original.pdf", work / "extraction", "c" * 32)
+    isolated = tmp_path / "isolated" / "extraction"
+    shutil.copytree(work / "extraction" / "raw" / "store", isolated / "raw" / "store")
+    shutil.rmtree(work)
+
+    real_open = builtins.open
+
+    def guarded_open(file, *a, **k):
+        if str(file).lower().endswith(".pdf") and "out.pdf" not in str(file):
+            raise AssertionError(f"raw engine opened a PDF: {file}")
+        return real_open(file, *a, **k)
+
+    real_pike = pikepdf.open
+
+    def guarded_pike(src, *a, **k):
+        if not isinstance(src, io.BytesIO):
+            raise AssertionError(f"raw engine opened a PDF file with pikepdf: {src}")
+        return real_pike(src, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(pikepdf, "open", guarded_pike)
+    rep = reconstruct_raw(isolated, tmp_path / "out.pdf")
+    monkeypatch.undo()
+    assert rep.engine == "raw" and rep.page_count == 2
+    assert all(u.startswith("raw/store/") for u in rep.inputs_used)
+    out = pymupdf.open(tmp_path / "out.pdf")
+    assert out.page_count == 2 and out[1].rotation == 90
+    assert "Quarterly Report" in out[0].get_text()
 
 
 def test_regenerated_has_no_page_sized_images(tmp_path, sample_pdf):

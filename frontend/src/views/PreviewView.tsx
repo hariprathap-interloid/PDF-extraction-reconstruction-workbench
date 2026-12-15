@@ -7,12 +7,42 @@ import { EmptyState, ErrorNote, InfoNote, LimitationList, Stat } from '@/compone
 import { PdfViewer } from '@/components/PdfViewer'
 import { api } from '@/lib/api'
 import { useStore } from '@/lib/store'
-import { formatBytes } from '@/lib/utils'
+import type { Engine } from '@/lib/types'
+import { cn, formatBytes } from '@/lib/utils'
+
+const ENGINES: { id: Engine; label: string; hint: string }[] = [
+  { id: 'raw', label: 'Raw', hint: 'Rebuild from the raw extraction: content streams + PDF objects (fonts incl. Type3, images, shadings, soft masks) exactly as extracted.' },
+  { id: 'json', label: 'JSON', hint: 'Rebuild from extraction.json + assets: every operator re-written from the structured element model.' },
+]
+
+function EngineToggle({ value, onChange }: { value: Engine; onChange: (e: Engine) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Reconstruction engine" className="bg-muted inline-flex h-8 items-center rounded-md p-[3px]">
+      {ENGINES.map((e) => (
+        <button
+          key={e.id}
+          type="button"
+          role="radio"
+          aria-checked={value === e.id}
+          title={e.hint}
+          onClick={() => onChange(e.id)}
+          className={cn(
+            'h-full cursor-pointer rounded px-2.5 text-xs font-medium',
+            value === e.id ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {e.label}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 export function PreviewView() {
-  const { doc, docId, report, setReport, refreshDoc, setView, version, bump } = useStore()
+  const { doc, docId, report, setReport, refreshDoc, setView, version, bump, setComparison } = useStore()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [engine, setEngine] = useState<Engine>('raw')
 
   if (!doc || !docId) return <EmptyState icon={<ScanEye />} title="No document" />
 
@@ -20,8 +50,9 @@ export function PreviewView() {
     setBusy(true)
     setError(null)
     try {
-      const r = await api.reconstruct(docId)
+      const r = await api.reconstruct(docId, engine)
       setReport(r)
+      setComparison(null)
       bump()
       await refreshDoc()
     } catch (e) {
@@ -43,10 +74,11 @@ export function PreviewView() {
   if (!doc.status.reconstructed)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
-        <EmptyState icon={<Hammer />} title="No regenerated PDF yet">
-          The reconstruction engine reads <span className="font-mono">extraction.json</span> and the extracted assets only, and writes a new PDF with
-          pikepdf. The original file is not passed to it.
+        <EmptyState compact icon={<Hammer />} title="No regenerated PDF yet">
+          The <b>raw</b> engine (default) rebuilds the PDF from the raw extraction: decoded content streams and the PDF objects they use. The{' '}
+          <b>JSON</b> engine rebuilds it from <span className="font-mono">extraction.json</span> + assets. Neither is given the original file.
         </EmptyState>
+        <EngineToggle value={engine} onChange={setEngine} />
         <Button onClick={run} disabled={busy}>
           {busy ? <Loader2 className="animate-spin" /> : <Hammer />} Generate PDF
         </Button>
@@ -61,6 +93,7 @@ export function PreviewView() {
         url={api.previewUrl(docId, version)}
         toolbar={
           <>
+            <EngineToggle value={engine} onChange={setEngine} />
             <Button size="sm" variant="outline" onClick={run} disabled={busy}>
               {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Regenerate
             </Button>
@@ -76,7 +109,10 @@ export function PreviewView() {
         <ScrollArea className="h-full">
           <div className="space-y-3 p-3">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">Reconstruction report</div>
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                Reconstruction report
+                {report && <Badge variant="outline">{report.engine} engine</Badge>}
+              </div>
               <Button size="xs" variant="outline" onClick={() => setView('comparison')}>
                 Compare <ArrowRight />
               </Button>
@@ -126,8 +162,10 @@ export function PreviewView() {
                   </div>
                 </div>
                 <InfoNote>
-                  Text is written glyph-by-glyph with the extracted font programs and glyph ids; paths, clips and images are written as native PDF
-                  operators. No page raster of the original is used.
+                  {report.engine === 'raw'
+                    ? 'Raw engine: a new PDF file is assembled from the stored content streams and PDF objects (new catalog, page tree, pages and content streams). Nothing is interpreted, so nothing is lost in conversion.'
+                    : 'JSON engine: text is written glyph-by-glyph with the extracted font programs and glyph ids; paths, clips and images are written as native PDF operators.'}{' '}
+                  No page raster of the original is used.
                 </InfoNote>
                 <div>
                   <div className="mb-1 text-[11px] font-semibold uppercase">Limitations</div>

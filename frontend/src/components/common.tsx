@@ -68,9 +68,9 @@ export function LimitationList({ items, max = 200 }: { items: Limitation[]; max?
   )
 }
 
-export function EmptyState({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
+export function EmptyState({ icon, title, children, compact }: { icon: ReactNode; title: string; children?: ReactNode; compact?: boolean }) {
   return (
-    <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 p-8 text-center">
+    <div className={cn('flex flex-col items-center justify-center gap-3 p-8 text-center', compact ? 'pb-2' : 'h-full min-h-64')}>
       <div className="text-muted-foreground bg-muted grid size-12 place-items-center rounded-full">{icon}</div>
       <div className="font-medium">{title}</div>
       {children && <div className="text-muted-foreground max-w-md text-xs">{children}</div>}

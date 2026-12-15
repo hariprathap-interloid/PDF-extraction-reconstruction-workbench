@@ -93,6 +93,7 @@ export interface Extraction {
     element_counts: Record<string, number>
     duration_ms: number
     pdf_version?: string
+    raw_store?: { manifest: string; objects: number; stream_objects: number; content_bytes: number }
     raw_pages?: Array<{ page: number; content_bytes: number; content_file: string; resources_file: string; operator_histogram: Record<string, number>; resource_refs: Record<string, string[]> }>
   }
 }
@@ -129,8 +130,11 @@ export interface ExtractionSummary {
   duration_ms: number
 }
 
+export type Engine = 'raw' | 'json'
+
 export interface ReconstructionReport {
   document_id: string
+  engine: Engine
   page_count: number
   output_file: string
   size_bytes: number

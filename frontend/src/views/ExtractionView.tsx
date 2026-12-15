@@ -103,6 +103,13 @@ function ExtractionDetails({ ex, docId, onNext }: { ex: Extraction; docId: strin
         <Stat label="Properties (inferred)" value={bySource.inferred} hint="heuristic" />
         <Stat label="Elements not OK" value={nonOk} tone={nonOk ? 'warn' : 'good'} hint={`${ex.stats.duration_ms} ms total`} />
       </div>
+      {ex.stats.raw_store && (
+        <InfoNote>
+          Raw store for the raw engine: <b>{ex.stats.raw_store.objects}</b> PDF objects ({ex.stats.raw_store.stream_objects} streams, kept in their original
+          encoding) and <b>{formatBytes(ex.stats.raw_store.content_bytes)}</b> of decoded page content, in{' '}
+          <span className="font-mono">raw/store/</span>.
+        </InfoNote>
+      )}
 
       <Tabs defaultValue="pages">
         <div className="flex items-center gap-2">

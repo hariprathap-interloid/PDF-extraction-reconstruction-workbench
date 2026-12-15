@@ -23,6 +23,7 @@ from .page import (
     extract_paths,
     extract_text,
 )
+from .raw_store import build_raw_store
 from .resources import extract_raw
 
 
@@ -37,6 +38,7 @@ def extract_document(pdf_path: Path, out_dir: Path, document_id: str) -> Extract
     doc = pymupdf.open(pdf_path)
     try:
         raw = extract_raw(pdf_path, out_dir / "raw")
+        raw_store = build_raw_store(pdf_path, out_dir / "raw" / "store")
         fonts, tounicode = extract_fonts(doc, assets / "fonts")
         font_by_xref = {f.xref: f for f in fonts}
         for f in fonts:
@@ -194,6 +196,12 @@ def extract_document(pdf_path: Path, out_dir: Path, document_id: str) -> Extract
                 "pdf_version": raw.get("pdf_version"),
                 "raw_pages": [{k: v for k, v in p.items() if k not in ("boxes",)} for p in raw["pages"]],
                 "libraries": {"pymupdf": pymupdf.VersionBind},
+                "raw_store": {
+                    "manifest": "raw/store/manifest.json",
+                    "objects": len(raw_store["objects"]),
+                    "stream_objects": sum(1 for o in raw_store["objects"] if o["stream"]),
+                    "content_bytes": sum(p["content_bytes"] for p in raw_store["pages"]),
+                },
             },
         )
     finally:

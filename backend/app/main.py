@@ -6,7 +6,7 @@ import json
 import shutil
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +16,7 @@ from . import storage
 from .comparison.engine import compare_documents
 from .extraction.engine import extract_document
 from .reconstruction.engine import reconstruct
+from .reconstruction.raw_engine import reconstruct_raw
 from .schemas import ComparisonResult, DocumentInfo, Element, ExtractionSummary, ReconstructionReport
 from .services.upload import InvalidPDF, inspect_pdf
 
@@ -182,11 +183,17 @@ def get_raw(document_id: str, name: str) -> FileResponse:
 
 
 @app.post("/api/pdf/{document_id}/reconstruct", response_model=ReconstructionReport)
-def run_reconstruct(document_id: str) -> ReconstructionReport:
+def run_reconstruct(document_id: str, engine: Literal["raw", "json"] = Query("raw")) -> ReconstructionReport:
+    """engine=raw (default): rebuild from the raw store (content streams + PDF objects).
+    engine=json: rebuild from extraction.json + assets."""
     d = _dir(document_id)
     _require(d / "extraction" / "extraction.json", "Extraction")
-    # The engine is given the extraction directory only - never the original file.
-    report = reconstruct(d / "extraction", d / "reconstructed.pdf", document_id)
+    # Both engines are given the extraction directory only - never the original file.
+    if engine == "raw":
+        _require(d / "extraction" / "raw" / "store" / "manifest.json", "Raw store (re-run extraction)")
+        report = reconstruct_raw(d / "extraction", d / "reconstructed.pdf", document_id)
+    else:
+        report = reconstruct(d / "extraction", d / "reconstructed.pdf", document_id)
     storage.write_json(d / "reconstruction.json", report.model_dump())
     shutil.rmtree(d / "comparison", ignore_errors=True)
     _set_status(document_id, reconstructed=True, compared=False)

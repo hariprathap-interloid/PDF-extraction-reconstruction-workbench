@@ -1,4 +1,4 @@
-import type { ComparisonResult, DocumentInfo, Element, Extraction, ExtractionSummary, ReconstructionReport } from './types'
+import type { ComparisonResult, DocumentInfo, Element, Engine, Extraction, ExtractionSummary, ReconstructionReport } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -37,7 +37,8 @@ export const api = {
   extract: (id: string) => req<ExtractionSummary>(`${base}/${id}/extract`, { method: 'POST' }),
   extraction: (id: string) => req<Extraction>(`${base}/${id}/extraction`),
   pageElements: (id: string, page: number) => req<Element[]>(`${base}/${id}/pages/${page}/elements`),
-  reconstruct: (id: string) => req<ReconstructionReport>(`${base}/${id}/reconstruct`, { method: 'POST' }),
+  reconstruct: (id: string, engine: Engine = 'raw') =>
+    req<ReconstructionReport>(`${base}/${id}/reconstruct?engine=${engine}`, { method: 'POST' }),
   reconstruction: (id: string) => req<ReconstructionReport>(`${base}/${id}/reconstruction`),
   compare: (id: string, dpi = 110, threshold = 32) =>
     req<ComparisonResult>(`${base}/${id}/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),

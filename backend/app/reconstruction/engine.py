@@ -503,6 +503,7 @@ def reconstruct(extraction_dir: Path, out_path: Path, document_id: str = "") -> 
     limitations.extend(shared.limitations)
     return ReconstructionReport(
         document_id=document_id or data.get("document_id", ""),
+        engine="json",
         page_count=len(data["pages"]),
         output_file=out_path.name,
         size_bytes=out_path.stat().st_size,

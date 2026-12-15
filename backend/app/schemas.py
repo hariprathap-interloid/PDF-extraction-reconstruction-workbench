@@ -157,6 +157,7 @@ class ExtractionSummary(BaseModel):
 
 class ReconstructionReport(BaseModel):
     document_id: str
+    engine: Literal["raw", "json"] = "json"
     page_count: int
     output_file: str
     size_bytes: int

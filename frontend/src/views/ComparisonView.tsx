@@ -18,7 +18,7 @@ function ssimTone(v: number): 'good' | 'warn' | 'bad' {
 }
 
 export function ComparisonView() {
-  const { doc, docId, comparison, setComparison, refreshDoc, setView } = useStore()
+  const { doc, docId, comparison, setComparison, refreshDoc, setView, report } = useStore()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dpi, setDpi] = useState(110)
@@ -84,7 +84,7 @@ export function ComparisonView() {
   if (!comparison || !pc)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
-        <EmptyState icon={<GitCompareArrows />} title="Not compared yet">
+        <EmptyState compact icon={<GitCompareArrows />} title="Not compared yet">
           Both PDFs are rendered with the same renderer at identical DPI; pixel difference, SSIM and dimension differences are measured per page.
         </EmptyState>
         {controls}
@@ -103,7 +103,7 @@ export function ComparisonView() {
           <div className="mr-auto">
             <h1 className="text-base font-semibold">Visual comparison</h1>
             <p className="text-muted-foreground text-[11px]">
-              {comparison.dpi} DPI · threshold {comparison.threshold}/255 · {comparison.ssim_method}
+              {report ? `${report.engine} engine · ` : ''}{comparison.dpi} DPI · threshold {comparison.threshold}/255 · {comparison.ssim_method}
             </p>
           </div>
           {controls}
