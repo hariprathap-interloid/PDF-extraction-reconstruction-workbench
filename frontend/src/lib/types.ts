@@ -172,6 +172,100 @@ export interface DocxReport {
   inputs_used: string[]
   template_controls: Record<string, number> // tag -> content controls written (mapping applied)
   mapping_updated_at: string | null
+  engine: DocxEngine // who decided the page structure
+  ai_pages: number[] // pages laid out from AI layout regions
+  ai_reviewed_pages: number[] // ... of which the user corrected the regions
+  ai_models: string[]
+}
+
+export type DocxEngine = 'rules' | 'ai'
+
+// AI conversion (mirrors the /api/ai and /api/pdf/{id}/ai routes in main.py)
+export interface AiModel {
+  name: string
+  size_bytes: number
+  parameters: string
+  family: string
+  vision: boolean // can read images
+  thinking: boolean // writes thinking tokens first (slow on CPU)
+  loaded: boolean
+}
+
+export interface AiModels {
+  reachable: boolean
+  url: string
+  version: string | null
+  error: string | null
+  models: AiModel[]
+  recommended: string | null
+}
+
+export type AiPageStatus = 'none' | 'done' | 'reviewed'
+export type AiPhase = 'queued' | 'preparing' | 'reading' | 'writing' | 'done' | 'cached' | 'failed' | 'cancelled'
+
+export interface AiJobPage {
+  number: number
+  phase: AiPhase
+  tokens: number
+  seconds: number
+  error: string | null
+  regions: number | null
+}
+
+export interface AiJob {
+  document_id: string
+  model: string
+  state: 'running' | 'done' | 'failed' | 'cancelled'
+  error: string | null
+  elapsed: number
+  eta_seconds: number
+  seconds_per_page: number
+  pages: AiJobPage[]
+}
+
+export interface AiState {
+  pages: { number: number; status: AiPageStatus; model: string | null; regions: number; seconds: number | null }[]
+  job: AiJob | null
+  busy_elsewhere: string | null // another document's analysis is running
+  docx_engine: DocxEngine | null
+  docx_ai_pages: number[]
+}
+
+export type AiLabel = 'title' | 'heading' | 'text' | 'list' | 'table' | 'chart' | 'figure' | 'card' | 'tile' | 'header' | 'footer'
+export const AI_LABELS: AiLabel[] = ['title', 'heading', 'text', 'list', 'table', 'chart', 'figure', 'card', 'tile', 'header', 'footer']
+
+export interface AiRegion {
+  label: AiLabel
+  box: [number, number, number, number] // page points, y down
+  source: 'model' | 'user'
+}
+
+export interface AiOutlineBlock {
+  type: 'text' | 'table' | 'figure' | 'columns'
+  box: [number, number, number, number] | null
+  ids?: string[]
+  rows?: number
+  cols?: number
+  header_rows?: number
+  columns?: AiOutlineBlock[][]
+}
+
+export interface AiPageReview {
+  number: number
+  width: number
+  height: number
+  units: { id: string; box: [number, number, number, number]; text: string; size: number; bold: boolean }[]
+  running_pieces: number
+  regions: AiRegion[]
+  model_regions: AiRegion[]
+  regions_source: 'model' | 'user' | 'none'
+  outline: AiOutlineBlock[]
+  warnings: { message: string; ids: string[] }[]
+  model: string | null
+  created_at: string | null
+  stats: Record<string, number | string>
+  answer: string | null
+  status: AiPageStatus
 }
 
 // Template mapping (mirrors schemas.Mapping*, TemplateField, TemplateApi)

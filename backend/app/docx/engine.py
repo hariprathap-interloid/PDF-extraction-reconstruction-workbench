@@ -101,9 +101,10 @@ def _same_part(a: bytes, b: bytes) -> bool:
     return True
 
 
-def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None, mapping: Mapping | None = None) -> DocxReport:
+def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None, mapping: Mapping | None = None, planner=None) -> DocxReport:
     """mapping: optional template mapping (user input, not read from the PDF): the
-    mapped text becomes content controls tagged with the API field keys."""
+    mapped text becomes content controls tagged with the API field keys.
+    planner: page structure from rules (default) or from an AI description (docx/ai/)."""
     t0 = time.perf_counter()
     reader = AssetReader(extraction_dir)
     data = json.loads(reader.read("extraction.json"))
@@ -124,7 +125,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
             raw_pdf[0].close()
     raster = Rasterizer(extraction_dir)
     try:
-        model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster, element_tags(mapping))
+        model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster, element_tags(mapping), planner)
     finally:
         raster.close()
 

@@ -1,4 +1,4 @@
-import type { ComparisonResult, DocumentInfo, DocxReport, Element, Engine, Extraction, ExtractionSummary, FillRender, FillReport, Mapping, MockSource, ReconstructionReport, Suggestions, TemplateApi } from './types'
+import type { AiJob, AiModels, AiPageReview, AiRegion, AiState, ComparisonResult, DocumentInfo, DocxEngine, DocxReport, Element, Engine, Extraction, ExtractionSummary, FillRender, FillReport, Mapping, MockSource, ReconstructionReport, Suggestions, TemplateApi } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -43,7 +43,17 @@ export const api = {
   compare: (id: string, dpi = 110, threshold = 32) =>
     req<ComparisonResult>(`${base}/${id}/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),
   comparison: (id: string) => req<ComparisonResult>(`${base}/${id}/comparison`),
-  docx: (id: string) => req<DocxReport>(`${base}/${id}/docx`, { method: 'POST' }),
+  docx: (id: string, engine?: DocxEngine) => req<DocxReport>(`${base}/${id}/docx${engine ? `?engine=${engine}` : ''}`, { method: 'POST' }),
+  aiModels: () => req<AiModels>('/api/ai/models'),
+  aiState: (id: string) => req<AiState>(`${base}/${id}/ai`),
+  aiAnalyze: (id: string, model: string, pages: number[], force = false) =>
+    req<AiJob>(`${base}/${id}/ai/analyze`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, pages, force }) }),
+  aiCancel: (id: string) => req<{ cancelled: boolean }>(`${base}/${id}/ai/cancel`, { method: 'POST' }),
+  aiPage: (id: string, page: number) => req<AiPageReview>(`${base}/${id}/ai/pages/${page}`),
+  aiSaveRegions: (id: string, page: number, regions: AiRegion[]) =>
+    req<AiPageReview>(`${base}/${id}/ai/pages/${page}/regions`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ regions }) }),
+  aiResetRegions: (id: string, page: number) => req<AiPageReview>(`${base}/${id}/ai/pages/${page}/regions`, { method: 'DELETE' }),
+  aiPageImageUrl: (id: string, page: number, bust?: string | number) => `${base}/${id}/ai/pages/${page}/image.png${bust ? `?v=${bust}` : ''}`,
   docxReport: (id: string) => req<DocxReport>(`${base}/${id}/docx/report`),
   docxCompare: (id: string, dpi = 110, threshold = 32) =>
     req<ComparisonResult>(`${base}/${id}/docx/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),

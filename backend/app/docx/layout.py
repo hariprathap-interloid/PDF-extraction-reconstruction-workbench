@@ -1017,11 +1017,16 @@ KEPT_REASONS = {
 }
 
 
-def _running_section(page: dict, running, pi: int, spans: list, tables: list, objs: list, stats: Counter, kept: Counter) -> Section:
+def _running_section(page: dict, running, pi: int, spans: list, tables: list, objs: list, stats: Counter, kept: Counter, build=None, anchor_body=None) -> Section:
     """The page's section, with its running header/footer bands moved into
     header/footer blocks where they are clear of the body (see running.py).
-    Objects inside a band's zone go with it; the rest are anchored in the body."""
+    Objects inside a band's zone go with it; the rest are anchored in the body.
+    build(page, body_items, stats, frame) lays out the body (build_section);
+    anchor_body(section, objs) anchors the body's objects (floats.anchor)."""
     from .floats import anchor
+
+    build = build or build_section
+    anchor_body = anchor_body or anchor
 
     H = page["cropbox"][3] - page["cropbox"][1]
     bands = page_bands(running, pi, spans)
@@ -1041,7 +1046,7 @@ def _running_section(page: dict, running, pi: int, spans: list, tables: list, ob
                 continue
             body, rest, parts[b.kind] = remaining, others, (b, mine)
         st = Counter()
-        section = build_section(page, [*body, *tables], st, frame=spans)
+        section = build(page, [*body, *tables], st, frame=spans)
         right = section.width - section.margin_right
         fits = True
         for kind, (b, mine) in parts.items():
@@ -1068,34 +1073,33 @@ def _running_section(page: dict, running, pi: int, spans: list, tables: list, ob
         elif kind in rejected:
             stats[f"{kind}-kept-in-body"] += 1
             kept[(kind, rejected[kind])] += 1
-    anchor(section, rest)
+    anchor_body(section, rest)
     return section
 
 
-def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[str, str] | None = None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
-    """read: asset reader of the extraction dir (images); raster: fallback.Rasterizer
-    for areas Word cannot draw natively. None leaves them out (reported).
-    tags: element id -> API field tag (template); its runs become content controls."""
-    tags = tags or {}
-    from .fallback import missing_areas, render_written
-    from .floats import ImageCache, Leftover, anchor, image_picture, path_shape, release_cell_fills, soft_masked
-    from .model import Picture, Shape
+class RulePlanner:
+    """Page structure decided by rules: tables from ruling lines and fills
+    (tables.py), side-by-side regions (regions.py), running headers/footers.
+    The AI engine (docx/ai/) supplies another planner with the same two steps."""
 
-    images = ImageCache(data, read) if read else None
-    omitted: list[Leftover] = []  # not written at all
-    pictured: list[Leftover] = []  # written as pictures of their area
-    stats: Counter = Counter()
-    skipped: Counter = Counter()
-    limitations: list[Limitation] = []
+    name = "rules"
+
+    def tables(self, pi: int, page: dict, paths: list, clips: dict, spans: list, W: float, H: float, stats: Counter):
+        return find_tables(paths, clips, spans, W, H, stats)
+
+    def section(self, page: dict, running, pi: int, spans: list, tables: list, floats: list, stats: Counter, kept: Counter) -> Section:
+        return _running_section(page, running, pi, spans, tables, floats, stats, kept)
+
+
+def collect_pages(data: dict, fonts: FontSet, tags: dict[str, str], stats: Counter, skipped: Counter):
+    """Per page: (spans, paths, images/shadings, rotated text boxes), plus the
+    size and family votes (characters per value) for the document defaults."""
     by_page: dict[int, list[dict]] = {}
     for e in data["elements"]:
         by_page.setdefault(e["page"], []).append(e)
-    clips = {e["id"]: e for e in data["elements"] if e["type"] == "clip"}
-    sections: list[Section] = []
     size_votes: Counter = Counter()
     family_votes: Counter = Counter()
     collected = []
-    kept_bands: Counter = Counter()  # (header|footer, reason) -> pages
     for page in data["pages"]:
         pno = page["number"]
         spans: list[Span] = []
@@ -1140,6 +1144,30 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[s
                 size_votes[_hp(s.size)] += len(s.text)
                 family_votes[s.family] += len(s.text)
                 spans.append(s)
+    return collected, size_votes, family_votes
+
+
+def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[str, str] | None = None, planner=None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
+    """read: asset reader of the extraction dir (images); raster: fallback.Rasterizer
+    for areas Word cannot draw natively. None leaves them out (reported).
+    tags: element id -> API field tag (template); its runs become content controls.
+    planner: who decides tables and page structure (RulePlanner by default)."""
+    tags = tags or {}
+    planner = planner or RulePlanner()
+    from .fallback import missing_areas, render_written
+    from .floats import ImageCache, Leftover, image_picture, path_shape, release_cell_fills, soft_masked
+    from .model import Picture, Shape
+
+    images = ImageCache(data, read) if read else None
+    omitted: list[Leftover] = []  # not written at all
+    pictured: list[Leftover] = []  # written as pictures of their area
+    stats: Counter = Counter()
+    skipped: Counter = Counter()
+    limitations: list[Limitation] = []
+    clips = {e["id"]: e for e in data["elements"] if e["type"] == "clip"}
+    sections: list[Section] = []
+    kept_bands: Counter = Counter()  # (header|footer, reason) -> pages
+    collected, size_votes, family_votes = collect_pages(data, fonts, tags, stats, skipped)
     heights = [p["cropbox"][3] - p["cropbox"][1] for p in data["pages"]]
     running = find_running([c[0] for c in collected], heights, stats)
     for pi, page in enumerate(data["pages"]):
@@ -1155,7 +1183,7 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[s
                 )
             )
         x0b, y0b, x1b, y1b = page["cropbox"]
-        tables, spans = find_tables(paths, clips, spans, x1b - x0b, y1b - y0b, stats)
+        tables, spans = planner.tables(pi, page, paths, clips, spans, x1b - x0b, y1b - y0b, stats)
         used = set().union(*(t.path_ids for t in tables)) if tables else set()
         stats["paths-in-tables"] += sum(1 for e in paths if e["id"] in used)
         W, H = x1b - x0b, y1b - y0b
@@ -1212,7 +1240,7 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[s
             tb.seq = max((o.seq for o in floats), default=0) + 1 + i
         floats += release_cell_fills(tables, floats, stats)
         floats += boxes
-        section = _running_section(page, running, pi, spans, tables, floats, stats, kept_bands)
+        section = planner.section(page, running, pi, spans, tables, floats, stats, kept_bands)
         stats["floating-objects"] += len(floats)
         sections.append(section)
     for (kind, reason), n in sorted(kept_bands.items()):

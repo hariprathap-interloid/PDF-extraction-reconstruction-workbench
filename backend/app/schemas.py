@@ -195,6 +195,10 @@ class DocxReport(BaseModel):
     inputs_used: list[str]
     template_controls: dict[str, int] = Field(default_factory=dict)  # tag -> content controls written (mapping applied)
     mapping_updated_at: Optional[str] = None  # the mapping this build used (None: no mapping)
+    engine: Literal["rules", "ai"] = "rules"  # who decided the page structure
+    ai_pages: list[int] = Field(default_factory=list)  # pages laid out from AI layout regions (engine ai)
+    ai_reviewed_pages: list[int] = Field(default_factory=list)  # ... of which the user corrected the regions
+    ai_models: list[str] = Field(default_factory=list)  # local models that found the regions
 
 
 FIELD_KEY = r"^[a-z][a-z0-9_]{0,63}$"

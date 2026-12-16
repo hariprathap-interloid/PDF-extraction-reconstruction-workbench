@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import mock_sources, storage
 from .comparison.engine import compare_documents
+from .docx.ai import engine as ai_engine, jobs as ai_jobs, ollama as ai_ollama
 from .docx.binding import suggest as suggest_bindings
 from .docx.engine import build_docx
 from .docx.fill import fill_docx
@@ -26,7 +27,7 @@ from .docx.render import WordUnavailable, docx_to_pdf
 from .extraction.engine import extract_document
 from .reconstruction.engine import reconstruct
 from .reconstruction.raw_engine import reconstruct_raw
-from .schemas import ComparisonResult, DocumentInfo, DocxReport, Element, ExtractionSummary, FillReport, Mapping, ReconstructionReport, TemplateApi
+from .schemas import ComparisonResult, DocumentInfo, DocxReport, Element, ExtractionSummary, FillReport, Limitation, Mapping, ReconstructionReport, TemplateApi
 from .services.upload import InvalidPDF, inspect_pdf
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -147,6 +148,9 @@ def extract(document_id: str) -> ExtractionSummary:
         (d / stale).unlink(missing_ok=True)
     for stale_dir in ("comparison", "docx_comparison"):
         shutil.rmtree(d / stale_dir, ignore_errors=True)
+    # AI layout regions are kept (user work, in page points); the page images are regenerated
+    for img in ai_engine.ai_dir(d).glob("page-*.png"):
+        img.unlink(missing_ok=True)
     _set_status(document_id, extracted=True, reconstructed=False, compared=False, docx=False, docx_compared=False)
     counts: dict[str, int] = {}
     for e in result.elements:
@@ -267,12 +271,42 @@ def comparison_image(document_id: str, page: int, kind: str) -> FileResponse:
 # ----------------------------------------------------------------- word export
 
 
+def _last_engine(d: Path) -> str:
+    try:
+        return storage.read_json(d / "docx_report.json").get("engine") or "rules"
+    except Exception:
+        return "rules"
+
+
 @app.post("/api/pdf/{document_id}/docx", response_model=DocxReport)
-def run_docx(document_id: str) -> DocxReport:
-    """Build an editable .docx from the extraction directory only (never the original)."""
+def run_docx(document_id: str, engine: Optional[Literal["rules", "ai"]] = Query(None)) -> DocxReport:
+    """Build an editable .docx from the extraction directory only (never the original).
+    engine: rules (structure from geometry) or ai (pages with layout regions from a
+    local model, reviewed or not, laid out from them; the other pages by rules).
+    Default: the engine of the last build."""
     d = _dir(document_id)
     _require(d / "extraction" / "extraction.json", "Extraction")
-    report = build_docx(d / "extraction", d / "reconstructed.docx", document_id, title=Path(_meta(document_id).file_name).stem, mapping=_mapping(document_id))
+    engine = engine or _last_engine(d)
+    planner, info = (None, None)
+    if engine == "ai":
+        planner, info = ai_engine.planner_for(d, d / "extraction")
+    report = build_docx(d / "extraction", d / "reconstructed.docx", document_id, title=Path(_meta(document_id).file_name).stem, mapping=_mapping(document_id), planner=planner)
+    report.engine = engine
+    if info is not None:
+        report.ai_pages, report.ai_reviewed_pages, report.ai_models = info["pages"], info["reviewed"], info["models"]
+        pages = ", ".join(map(str, info["pages"])) or "none"
+        report.limitations.insert(
+            0,
+            Limitation(
+                scope="document",
+                category="engine",
+                message=f"AI engine: page structure (text, tables, figures, columns) on page(s) {pages} comes from layout regions found by a local model "
+                f"({', '.join(info['models']) or 'drawn by the user'}, through Ollama on this computer)"
+                + (f" and corrected by the user on page(s) {', '.join(map(str, info['reviewed']))}" if info["reviewed"] else "")
+                + "; text, fonts, positions and graphics come from the extraction as with the rule engine. Other pages: rule engine."
+                + (f" {info['warnings']} placement warning(s): see AI Conversion." if info["warnings"] else ""),
+            ),
+        )
     storage.write_json(d / "docx_report.json", report.model_dump())
     (d / "docx_render.pdf").unlink(missing_ok=True)
     shutil.rmtree(d / "docx_comparison", ignore_errors=True)
@@ -346,6 +380,142 @@ def docx_comparison_image(document_id: str, page: int, kind: str) -> FileRespons
 def docx_rendered(document_id: str) -> FileResponse:
     p = _require(_dir(document_id) / "docx_render.pdf", "Word render")
     return FileResponse(p, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ AI conversion
+
+
+@app.get("/api/ai/models")
+def ai_models() -> dict:
+    """Local models (Ollama): which can see images, which is recommended."""
+    st = ai_ollama.status()
+    models = [m.__dict__ for m in st.models]
+    vision = [m["name"] for m in models if m["vision"]]
+    rec = ai_engine.DEFAULT_MODEL if ai_engine.DEFAULT_MODEL in vision else next((m for m in vision if "instruct" in m), vision[0] if vision else None)
+    return {"reachable": st.reachable, "url": st.url, "version": st.version, "error": st.error, "models": models, "recommended": rec}
+
+
+_prepared: dict[str, tuple[float, object]] = {}  # document id -> (extraction.json mtime, Prepared without images)
+
+
+def _prepared_for(document_id: str):
+    d = _dir(document_id)
+    ej = _require(d / "extraction" / "extraction.json", "Extraction")
+    m = ej.stat().st_mtime
+    hit = _prepared.get(document_id)
+    if hit is None or hit[0] != m:
+        from .docx.ai.prepare import prepare
+
+        _prepared[document_id] = (m, prepare(d / "extraction", images=False))
+    return _prepared[document_id][1]
+
+
+@app.get("/api/pdf/{document_id}/ai")
+def ai_state(document_id: str) -> dict:
+    """Per page: whether the AI found its regions (done / reviewed / none), and the running job."""
+    d = _dir(document_id)
+    info = _meta(document_id)
+    job = ai_jobs.current(document_id)
+    pages = []
+    for p in info.pages:
+        rec = ai_engine.load_record(d, p.number)
+        pages.append(
+            {
+                "number": p.number,
+                "status": ai_engine.page_status(rec),
+                "model": (rec or {}).get("model"),
+                "regions": len(((rec or {}).get("user_regions") if (rec or {}).get("user_regions") is not None else (rec or {}).get("regions")) or []),
+                "seconds": ((rec or {}).get("stats") or {}).get("total_seconds"),
+            }
+        )
+    report = storage.read_json(d / "docx_report.json") if (d / "docx_report.json").exists() else None
+    return {
+        "pages": pages,
+        "job": job.dump() if job else None,
+        "busy_elsewhere": (lambda j: j.document_id if j and j.document_id != document_id else None)(ai_jobs.running()),
+        "docx_engine": (report or {}).get("engine"),
+        "docx_ai_pages": (report or {}).get("ai_pages") or [],
+    }
+
+
+@app.post("/api/pdf/{document_id}/ai/analyze")
+def ai_analyze(document_id: str, body: dict = Body(...)) -> dict:
+    """Start finding layout regions with a local model: {model, pages: [n...], force}."""
+    d = _dir(document_id)
+    _require(d / "extraction" / "extraction.json", "Extraction")
+    model = str(body.get("model") or ai_engine.DEFAULT_MODEL)
+    n_pages = _meta(document_id).page_count
+    pages = sorted({int(n) for n in body.get("pages") or [] if 1 <= int(n) <= n_pages})
+    if not pages:
+        raise HTTPException(422, "Choose at least one page")
+    st = ai_ollama.status()
+    if not st.reachable:
+        raise HTTPException(503, st.error or "Ollama is not running")
+    m = next((x for x in st.models if x.name == model), None)
+    if m is None:
+        raise HTTPException(422, f"Model {model} is not installed in Ollama (run: ollama pull {model})")
+    if not m.vision:
+        raise HTTPException(422, f"Model {model} cannot read images; choose a vision model")
+    try:
+        job = ai_jobs.start(document_id, d, d / "extraction", model, pages, bool(body.get("force")), m.family)
+    except ai_jobs.Busy as exc:
+        raise HTTPException(409, str(exc))
+    return job.dump()
+
+
+@app.post("/api/pdf/{document_id}/ai/cancel")
+def ai_cancel(document_id: str) -> dict:
+    return {"cancelled": ai_jobs.cancel(document_id)}
+
+
+@app.get("/api/pdf/{document_id}/ai/pages/{page}")
+def ai_page(document_id: str, page: int) -> dict:
+    """Review data: the text pieces, the regions (the user's or the model's) and the structure derived from them."""
+    d = _dir(document_id)
+    P = _prepared_for(document_id)
+    if not 1 <= page <= len(P.pages):
+        raise HTTPException(404, "No such page")
+    return ai_engine.review(d, P, page)
+
+
+@app.put("/api/pdf/{document_id}/ai/pages/{page}/regions")
+def ai_set_regions(document_id: str, page: int, body: dict = Body(...)) -> dict:
+    """The user's corrected regions ({regions: [{label, box}]}, page points); the structure is derived again, without the model."""
+    d = _dir(document_id)
+    P = _prepared_for(document_id)
+    if not 1 <= page <= len(P.pages):
+        raise HTTPException(404, "No such page")
+    regions = body.get("regions")
+    if not isinstance(regions, list):
+        raise HTTPException(422, "regions must be a list")
+    ai_engine.set_user_regions(d, page, regions)
+    return ai_engine.review(d, P, page)
+
+
+@app.delete("/api/pdf/{document_id}/ai/pages/{page}/regions")
+def ai_reset_regions(document_id: str, page: int) -> dict:
+    """Back to the model's regions."""
+    d = _dir(document_id)
+    P = _prepared_for(document_id)
+    ai_engine.set_user_regions(d, page, None)
+    return ai_engine.review(d, P, page)
+
+
+@app.get("/api/pdf/{document_id}/ai/pages/{page}/image.png")
+def ai_page_image(document_id: str, page: int) -> FileResponse:
+    """The page image the model sees (regenerated by the raw engine, form-field text drawn in)."""
+    d = _dir(document_id)
+    p = ai_engine.ai_dir(d) / f"page-{page}.png"
+    if not p.exists():
+        from .docx.ai.prepare import prepare
+
+        _require(d / "extraction" / "extraction.json", "Extraction")
+        P = prepare(d / "extraction", pages=[page])
+        if not 1 <= page <= len(P.pages) or P.pages[page - 1].image is None:
+            raise HTTPException(404, "No page image")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(P.pages[page - 1].image)
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------------ template mapping
@@ -439,7 +609,7 @@ def _current_template(document_id: str) -> tuple[Path, Mapping]:
         raise HTTPException(409, "Save a template mapping with at least one field first")
     report = DocxReport.model_validate(storage.read_json(d / "docx_report.json")) if (d / "docx_report.json").exists() else None
     if report is None or report.mapping_updated_at != mapping.updated_at or not (d / "reconstructed.docx").exists():
-        run_docx(document_id)
+        run_docx(document_id, None)  # the engine of the last build
     return d / "reconstructed.docx", mapping
 
 

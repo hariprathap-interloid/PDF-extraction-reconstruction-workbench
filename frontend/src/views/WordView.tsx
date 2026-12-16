@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Braces, Download, FileType, Flame, Loader2, RefreshCw, Ruler, ScanEye } from 'lucide-react'
+import { Bot, Braces, Download, FileType, Flame, Loader2, RefreshCw, Ruler, ScanEye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -53,11 +53,11 @@ export function WordView() {
       </EmptyState>
     )
 
-  const build = async () => {
+  const build = async (engine?: 'rules' | 'ai') => {
     setBusy('build')
     setError(null)
     try {
-      setReport(await api.docx(docId))
+      setReport(await api.docx(docId, engine))
       setCmp(null)
       await refreshDoc()
     } catch (e) {
@@ -88,9 +88,14 @@ export function WordView() {
           Builds an editable <span className="font-mono">.docx</span> from the extraction only: flowing paragraphs with exact spacing, indents and tab
           stops, and the extracted fonts embedded. The original PDF is not used.
         </EmptyState>
-        <Button onClick={build} disabled={!!busy}>
-          {busy === 'build' ? <Loader2 className="animate-spin" /> : <FileType />} Generate Word document
-        </Button>
+        <div className="flex gap-2">
+          <Button onClick={() => build('rules')} disabled={!!busy}>
+            {busy === 'build' ? <Loader2 className="animate-spin" /> : <FileType />} Generate Word document
+          </Button>
+          <Button variant="outline" onClick={() => setView('ai')} title="Let a local model find the page layout first">
+            <Bot /> Use AI Conversion
+          </Button>
+        </div>
         {error && <ErrorNote>{error}</ErrorNote>}
       </div>
     )
@@ -160,7 +165,7 @@ export function WordView() {
           <div className="space-y-3 p-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="mr-auto text-sm font-semibold">Word export</div>
-              <Button size="xs" variant="outline" onClick={build} disabled={!!busy}>
+              <Button size="xs" variant="outline" onClick={() => build()} disabled={!!busy} title="Rebuild with the same engine">
                 {busy === 'build' ? <Loader2 className="animate-spin" /> : <RefreshCw />} Rebuild
               </Button>
               <Button size="xs" variant="outline" onClick={measure} disabled={!!busy}>
@@ -202,6 +207,30 @@ export function WordView() {
 
             {report ? (
               <>
+                <div className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
+                  <span className="text-muted-foreground">Structure by</span>
+                  {report.engine === 'ai' ? (
+                    <Badge variant="calculated" title={report.ai_models.join(', ')}>
+                      <Bot /> AI engine · page(s) {report.ai_pages.join(', ') || 'none'}
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline">Rule engine</Badge>
+                  )}
+                  <span className="ml-auto flex gap-1">
+                    {report.engine === 'ai' ? (
+                      <Button size="xs" variant="ghost" onClick={() => build('rules')} disabled={!!busy}>
+                        Use rules
+                      </Button>
+                    ) : (
+                      <Button size="xs" variant="ghost" onClick={() => build('ai')} disabled={!!busy} title="Pages with AI layout regions are laid out from them">
+                        Use AI structure
+                      </Button>
+                    )}
+                    <Button size="xs" variant="ghost" onClick={() => setView('ai')}>
+                      <Bot /> Review
+                    </Button>
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Stat label="Sections (pages)" value={report.page_count} />
                   <Stat label="Paragraphs" value={report.counts.paragraphs ?? 0} hint={`${report.counts['lines-merged'] ?? 0} lines merged`} />
