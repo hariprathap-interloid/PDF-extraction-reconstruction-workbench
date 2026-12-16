@@ -19,11 +19,13 @@ import pikepdf
 
 from ..reconstruction.engine import AssetReader
 from ..reconstruction.raw_engine import assemble_raw
-from ..schemas import DocxFont, DocxReport, Limitation
+from ..schemas import DocxFont, DocxReport, Limitation, Mapping
 from .fonts import FontSet, obfuscate
 from .fallback import Rasterizer
 from .layout import build_model
+from .mapping import apply_row_tags, element_tags, field_labels
 from .model import Picture, TextBox, iter_paragraphs
+from .ooxml import document as docxml
 from .ooxml.document import start_ids, write_document, write_numbering, write_part
 from .ooxml.drawing import Ids
 from .ooxml.ns import (
@@ -64,8 +66,14 @@ def _part_key(blocks, kind: str, model) -> bytes:
     for i, o in enumerate(sorted(objs, key=lambda o: o.seq)):
         o.seq = i
     ids = Ids()
+    saved = (dict(docxml.controls), docxml._sdt["next"])
     start_ids(ids)
-    return write_part(blocks, kind, model)
+    try:
+        return write_part(blocks, kind, model)
+    finally:  # a comparison key is not output: control ids and counts are restored
+        docxml.controls.clear()
+        docxml.controls.update(saved[0])
+        docxml._sdt["next"] = saved[1]
 
 
 _TAG = re.compile(rb"(<[^>]*>)")
@@ -93,7 +101,9 @@ def _same_part(a: bytes, b: bytes) -> bool:
     return True
 
 
-def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None) -> DocxReport:
+def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None, mapping: Mapping | None = None) -> DocxReport:
+    """mapping: optional template mapping (user input, not read from the PDF): the
+    mapped text becomes content controls tagged with the API field keys."""
     t0 = time.perf_counter()
     reader = AssetReader(extraction_dir)
     data = json.loads(reader.read("extraction.json"))
@@ -114,7 +124,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
             raw_pdf[0].close()
     raster = Rasterizer(extraction_dir)
     try:
-        model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster)
+        model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster, element_tags(mapping))
     finally:
         raster.close()
 
@@ -179,8 +189,11 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
                         seen[o.name] = rels.add(REL_IMAGE, f"{prefix}media/{o.name}")
                     o.rel_id = seen[o.name]
 
+    if mapping is not None and mapping.fields:
+        model.field_labels = field_labels(mapping)
+        limitations += apply_row_tags(model, mapping)
     ids = Ids()
-    start_ids(ids)
+    start_ids(ids, reset_controls=True)
     # running headers and footers: identical parts are shared; when any section has
     # one, the others reference an empty part (a section would inherit the previous one)
     for kind, attr, rel_type, ct in (("hdr", "header", REL_HEADER, CT_HEADER), ("ftr", "footer", REL_FOOTER, CT_FOOTER)):
@@ -222,6 +235,17 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         pkg.add_part("word/_rels/fontTable.xml.rels", font_rels.to_xml())
     pkg.add_part("word/_rels/document.xml.rels", doc_rels.to_xml())
     pkg.save(out_path)
+    written = dict(sorted(docxml.controls.items()))
+    if mapping is not None:
+        ids_now = {e["id"] for e in data["elements"]}
+        for f in mapping.fields:
+            tags = [f.key] if f.type == "text" else [f"{f.key}.{c.key}" for c in f.columns]
+            gone = [e for e in [*f.element_ids, *(x for c in f.columns for x in c.element_ids)] if e not in ids_now]
+            if gone:
+                limitations.append(Limitation(scope=f"field:{f.key}", category="template", message=f"Field '{f.key}': {len(gone)} mapped element(s) are not in this extraction (re-extracted since the mapping was made): {', '.join(gone[:5])}."))
+            for t in tags:
+                if not written.get(t):
+                    limitations.append(Limitation(scope=f"field:{f.key}", category="template", message=f"Template tag '{t}': no content control written (its text is not written as Word text, or its elements are gone)."))
 
     limitations.append(
         Limitation(
@@ -233,6 +257,9 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     counts = {k: v for k, v in sorted(stats.items())}
     counts["sections"] = len(model.sections)
     counts["embedded-fonts"] = n
+    if mapping is not None and mapping.fields:
+        counts["template-fields"] = len(mapping.fields)
+        counts["template-controls"] = sum(written.values())
     return DocxReport(
         document_id=document_id,
         output_file=out_path.name,
@@ -246,4 +273,6 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         inputs_used=reader.used
         + (["raw/store/ (via the raw engine: fallback pictures)"] if raster.used else [])
         + (["raw/store/ (Type3 glyph procedures)"] if fonts.raw_used else []),
+        template_controls=written,
+        mapping_updated_at=mapping.updated_at if mapping is not None and mapping.fields else None,
     )

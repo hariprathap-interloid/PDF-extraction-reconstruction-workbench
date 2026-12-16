@@ -15,6 +15,7 @@ data/<doc_id>/
     docx_report.json          DocxReport
     docx_render.pdf           the .docx laid out and exported by Microsoft Word (measurement only)
     docx_comparison/          comparison of docx_render.pdf against the original
+    mapping.json              template mapping (user input: which text is API data; kept on re-extract)
 """
 
 from __future__ import annotations

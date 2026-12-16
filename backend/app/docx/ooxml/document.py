@@ -1,9 +1,16 @@
 """word/document.xml: sections, paragraphs and runs.
 
 Children are appended in schema order (CT_PPr, CT_RPr, CT_SectPr).
+
+Template tags (API fields) become content controls (w:sdt, rich text, tag = the
+field's tag): around whole paragraphs when every visible run of consecutive
+paragraphs has the same tag, otherwise around the tagged runs inside a
+paragraph; a repeating table row is wrapped as a whole (CT_SdtRow).
 """
 
 from __future__ import annotations
+
+from collections import Counter
 
 from lxml import etree
 
@@ -12,6 +19,8 @@ from .drawing import Ids, write_anchored
 from .ns import NSMAP_W, R, XML, half_points, sub, to_bytes, twips, w
 
 _ids = Ids()  # drawing object ids, unique per document (reset by write_document)
+_sdt = {"next": 1}  # content control ids, unique across the document and its parts
+controls: Counter = Counter()  # tag -> content controls written (read by the engine)
 
 JC = {"left": "left", "center": "center", "right": "right", "both": "both"}
 
@@ -56,6 +65,25 @@ def _field(p: etree._Element, run: Run, model: DocModel) -> None:
             etree.SubElement(r, w("t")).text = run.text
         else:
             sub(r, "fldChar", fldCharType=kind)
+
+
+def _sdt_open(parent: etree._Element, tag: str, model: DocModel) -> etree._Element:
+    """A content control (CT_SdtPr: alias, tag, id; no type element = rich text,
+    which keeps the runs' own formatting); returns its sdtContent."""
+    sdt = sub(parent, "sdt")
+    pr = sub(sdt, "sdtPr")
+    sub(pr, "alias", val=model.field_labels.get(tag) or tag)
+    sub(pr, "tag", val=tag)
+    sub(pr, "id", val=_sdt["next"])
+    _sdt["next"] += 1
+    controls[tag] += 1
+    return sub(sdt, "sdtContent")
+
+
+def _para_tag(para: Paragraph) -> str | None:
+    """The tag of a paragraph whose visible runs all belong to one field."""
+    tags = {r.tag for r in para.runs if r.text.strip()}
+    return tags.pop() if len(tags) == 1 and None not in tags else None
 
 
 def _run(p: etree._Element, run: Run, model: DocModel) -> None:
@@ -133,13 +161,19 @@ def _sect_pr(parent: etree._Element, s: Section) -> None:
     sub(sp, "cols", space=720)
 
 
-def _paragraph(parent: etree._Element, para: Paragraph, model: DocModel, sect: Section | None = None) -> None:
+def _paragraph(parent: etree._Element, para: Paragraph, model: DocModel, sect: Section | None = None, whole: bool = False) -> None:
+    """whole: the paragraph is inside a block-level content control (no run-level ones)."""
     p = sub(parent, "p")
     _ppr(p, para, sect)
     for a in para.floats:
         write_anchored(p, a, _ids, lambda parent, q: _paragraph(parent, q, model))
+    target, open_tag = p, None
     for run in para.runs:
-        _run(p, run, model)
+        tag = None if whole else run.tag
+        if tag != open_tag:
+            target = _sdt_open(p, tag, model) if tag else p
+            open_tag = tag
+        _run(target, run, model)
 
 
 def _table(parent: etree._Element, t: Table, model: DocModel) -> None:
@@ -162,7 +196,8 @@ def _table(parent: etree._Element, t: Table, model: DocModel) -> None:
     for x in t.widths:
         sub(grid, "gridCol", w=twips(x))
     for ri, row in enumerate(t.rows):
-        tr = sub(tbl, "tr")
+        tag = t.row_tags.get(ri)
+        tr = sub(_sdt_open(tbl, tag, model) if tag else tbl, "tr")
         height = t.row_heights[ri] if ri < len(t.row_heights) else None
         if height or ri < t.header_rows:
             trpr = sub(tr, "trPr")
@@ -194,17 +229,38 @@ def _table(parent: etree._Element, t: Table, model: DocModel) -> None:
 
 
 def _blocks(parent: etree._Element, blocks: list[Block], model: DocModel, last_sect: Section | None = None) -> None:
-    for i, b in enumerate(blocks):
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
         if isinstance(b, Table):
             _table(parent, b, model)
-        else:
-            _paragraph(parent, b, model, last_sect if i == len(blocks) - 1 else None)
+            i += 1
+            continue
+        sect = last_sect if i == len(blocks) - 1 else None
+        # a paragraph that anchors objects keeps run-level controls, so filling never removes them
+        tag = _para_tag(b) if sect is None and not b.floats else None
+        if tag is None:
+            _paragraph(parent, b, model, sect)
+            i += 1
+            continue
+        # consecutive whole paragraphs of one field: one block-level control
+        j = i + 1
+        while j < len(blocks) - (1 if last_sect else 0) and isinstance(blocks[j], Paragraph) and not blocks[j].floats and _para_tag(blocks[j]) == tag:
+            j += 1
+        content = _sdt_open(parent, tag, model)
+        for q in blocks[i:j]:
+            _paragraph(content, q, model, whole=True)
+        i = j
 
 
-def start_ids(ids: Ids) -> None:
-    """Drawing ids must be unique across the document and its header/footer parts."""
+def start_ids(ids: Ids, reset_controls: bool = False) -> None:
+    """Drawing ids must be unique across the document and its header/footer parts.
+    reset_controls: start a new document (content control ids and counts)."""
     global _ids
     _ids = ids
+    if reset_controls:
+        _sdt["next"] = 1
+        controls.clear()
 
 
 def write_part(blocks: list[Block], kind: str, model: DocModel) -> bytes:
@@ -245,7 +301,10 @@ def write_numbering(model: DocModel) -> bytes:
 
 def write_document(model: DocModel, ids: Ids | None = None) -> bytes:
     global _ids
-    _ids = ids or Ids()
+    if ids is None:
+        start_ids(Ids(), reset_controls=True)
+    else:
+        _ids = ids
     root = etree.Element(w("document"), nsmap=NSMAP_W)
     body = sub(root, "body")
     last = len(model.sections) - 1

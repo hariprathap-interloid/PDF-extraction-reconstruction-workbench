@@ -170,6 +170,129 @@ export interface DocxReport {
   fonts: DocxFont[]
   limitations: Limitation[]
   inputs_used: string[]
+  template_controls: Record<string, number> // tag -> content controls written (mapping applied)
+  mapping_updated_at: string | null
+}
+
+// Template mapping (mirrors schemas.Mapping*, TemplateField, TemplateApi)
+export type ValueFormat =
+  | 'text' | 'number' | 'number1' | 'number2' | 'currency' | 'currency2'
+  | 'percent' | 'percent1' | 'percent2' | 'date' | 'date_short' | 'date_us'
+
+export const VALUE_FORMATS: ValueFormat[] = [
+  'text', 'number', 'number1', 'number2', 'currency', 'currency2', 'percent', 'percent1', 'percent2', 'date', 'date_short', 'date_us',
+]
+
+export interface MappingColumn {
+  key: string
+  label: string
+  element_ids: string[]
+  path: string // in one array item of the API data
+  format: ValueFormat
+}
+
+export interface MappingField {
+  key: string
+  label: string
+  type: 'text' | 'table_row'
+  element_ids: string[]
+  columns: MappingColumn[]
+  path: string // text: a path or "{path|format} ..." pattern; table_row: an array of objects
+  format: ValueFormat
+  drop_element_ids: string[] // table_row: the PDF's other sample rows (removed when filling)
+}
+
+export interface Mapping {
+  document_id: string
+  source: string | null // mock API source the paths come from
+  fields: MappingField[]
+  updated_at: string | null
+}
+
+export interface TemplateField {
+  key: string
+  label: string
+  type: 'text' | 'table_row'
+  tag: string
+  path: string
+  format: ValueFormat
+  pages: number[]
+  bbox: BBox | null
+  element_ids: string[]
+  example: unknown
+  columns: { key: string; label: string; tag: string; path: string; format: ValueFormat; example: string }[]
+  missing_element_ids: string[]
+  controls: number | null
+}
+
+export interface TemplateApi {
+  document_id: string
+  source_file: string
+  template_file: string
+  template_current: boolean
+  fields: TemplateField[]
+  example_payload: Record<string, unknown>
+  json_schema: Record<string, unknown>
+  fill_notes: string[]
+}
+
+// Mock API data, suggestions and filling (mirrors mock_sources, binding.suggest, schemas.Fill*)
+export interface MockSource {
+  id: string
+  title: string
+  description: string
+  has_schema: boolean
+}
+
+export interface TextSuggestion {
+  key: string
+  path: string
+  format: ValueFormat
+  element_ids: string[]
+  example: string
+  pages: number[]
+  alternatives: string[]
+}
+
+export interface RowSuggestion {
+  key: string
+  path: string
+  columns: { key: string; path: string; format: ValueFormat; element_ids: string[]; example: string }[]
+  drop_element_ids: string[]
+  items: number
+  rows_in_pdf: number
+  notes: string[]
+}
+
+export interface Suggestions {
+  text: TextSuggestion[]
+  rows: RowSuggestion[]
+}
+
+export interface FillField {
+  tag: string
+  path: string
+  status: 'filled' | 'missing' | 'rows'
+  value: string | null
+  rows: number | null
+  uncovered: string
+}
+
+export interface FillReport {
+  document_id: string
+  source: string | null
+  output_file: string
+  duration_ms: number
+  fields: FillField[]
+  controls_filled: number
+  rows_written: number
+  rows_removed: number
+  notes: string[]
+}
+
+export interface FillRender {
+  word_pages: number
+  pdf_pages: number
 }
 
 export interface PageComparison {

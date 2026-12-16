@@ -1,0 +1,3453 @@
+{
+  "$defs": {
+    "Address": {
+      "additionalProperties": false,
+      "properties": {
+        "street": {
+          "title": "Street",
+          "type": "string"
+        },
+        "city": {
+          "title": "City",
+          "type": "string"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "zip": {
+          "title": "Zip",
+          "type": "string"
+        }
+      },
+      "required": [
+        "street",
+        "city",
+        "state",
+        "zip"
+      ],
+      "title": "Address",
+      "type": "object"
+    },
+    "Annotation": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "title": "Ref",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "text"
+      ],
+      "title": "Annotation",
+      "type": "object"
+    },
+    "AssessedValue": {
+      "additionalProperties": false,
+      "properties": {
+        "year": {
+          "title": "Year",
+          "type": "integer"
+        },
+        "land": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Land"
+        },
+        "improved": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Improved"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        }
+      },
+      "required": [
+        "year"
+      ],
+      "title": "AssessedValue",
+      "type": "object"
+    },
+    "CapRateAnalysis": {
+      "additionalProperties": false,
+      "properties": {
+        "indicators": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CapRateIndicator"
+          },
+          "title": "Indicators",
+          "type": "array"
+        },
+        "concluded": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concluded"
+        },
+        "adjusted": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adjusted"
+        }
+      },
+      "title": "CapRateAnalysis",
+      "type": "object"
+    },
+    "CapRateIndicator": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rate"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "CapRateIndicator",
+      "type": "object"
+    },
+    "CapRateSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "market": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Market",
+          "type": "array"
+        },
+        "region": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Region",
+          "type": "array"
+        },
+        "national": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "National",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "market",
+        "region",
+        "national"
+      ],
+      "title": "CapRateSeries",
+      "type": "object"
+    },
+    "Client": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Client as printed on the cover, e.g. bank, division and city",
+          "title": "Name",
+          "type": "string"
+        },
+        "intended_user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intended User"
+        },
+        "borrower": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Borrower"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Client",
+      "type": "object"
+    },
+    "ComparableRental": {
+      "additionalProperties": false,
+      "properties": {
+        "no": {
+          "title": "No",
+          "type": "integer"
+        },
+        "rent_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rent Month"
+        },
+        "street": {
+          "title": "Street",
+          "type": "string"
+        },
+        "city_line": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "City Line"
+        },
+        "distance_mi": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance Mi"
+        },
+        "year_built": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year Built"
+        },
+        "gba_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gba Sf"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units"
+        },
+        "space_available_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Space Available Sf"
+        },
+        "asking_rent_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asking Rent Year"
+        },
+        "rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rent Sf Year"
+        },
+        "conditions": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditions"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "photo_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo Url"
+        }
+      },
+      "required": [
+        "no",
+        "street"
+      ],
+      "title": "ComparableRental",
+      "type": "object"
+    },
+    "ComparableSale": {
+      "additionalProperties": false,
+      "properties": {
+        "no": {
+          "title": "No",
+          "type": "integer"
+        },
+        "price": {
+          "title": "Price",
+          "type": "number"
+        },
+        "street": {
+          "title": "Street",
+          "type": "string"
+        },
+        "city_line": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "City Line"
+        },
+        "distance_mi": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distance Mi"
+        },
+        "year_built": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year Built"
+        },
+        "gba_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gba Sf"
+        },
+        "nra_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nra Sf"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units"
+        },
+        "land_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Land Sf"
+        },
+        "ltb": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ltb"
+        },
+        "sale_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sale Date"
+        },
+        "price_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price Per Unit"
+        },
+        "price_per_sf": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price Per Sf"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "photo_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Photo Url"
+        },
+        "adjustments": {
+          "$ref": "#/$defs/SaleAdjustments",
+          "default": {
+            "rights_conveyed": null,
+            "conditions_of_sale": null,
+            "market_conditions": null,
+            "adjusted_price_per_unit": null,
+            "location": null,
+            "quality": null,
+            "quality_dir": null,
+            "age_dir": null,
+            "units_dir": null,
+            "unit_size_sf": null,
+            "unit_size_dir": null,
+            "overall": null,
+            "final_per_unit": null
+          }
+        }
+      },
+      "required": [
+        "no",
+        "price",
+        "street"
+      ],
+      "title": "ComparableSale",
+      "type": "object"
+    },
+    "Construction": {
+      "additionalProperties": false,
+      "properties": {
+        "foundation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Foundation"
+        },
+        "frame": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame"
+        },
+        "exterior_walls": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exterior Walls"
+        },
+        "roof": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Roof"
+        },
+        "heating": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Heating"
+        },
+        "cooling": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cooling"
+        },
+        "parking": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parking"
+        },
+        "plumbing_electrical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plumbing Electrical"
+        }
+      },
+      "title": "Construction",
+      "type": "object"
+    },
+    "DemographicsSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "avg_income": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Avg Income",
+          "type": "array"
+        },
+        "households": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Households",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "avg_income",
+        "households"
+      ],
+      "title": "DemographicsSeries",
+      "type": "object"
+    },
+    "DirectCapitalization": {
+      "additionalProperties": false,
+      "properties": {
+        "net_operating_income": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Net Operating Income"
+        },
+        "cap_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cap Rate"
+        },
+        "indicated_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Indicated Value"
+        },
+        "indicated_value_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Indicated Value Per Unit"
+        },
+        "concluded_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concluded Value"
+        }
+      },
+      "title": "DirectCapitalization",
+      "type": "object"
+    },
+    "Emphasis": {
+      "additionalProperties": false,
+      "properties": {
+        "sales_comparison": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sales Comparison"
+        },
+        "income_cap": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Income Cap"
+        }
+      },
+      "title": "Emphasis",
+      "type": "object"
+    },
+    "ExpenseLine": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "values"
+      ],
+      "title": "ExpenseLine",
+      "type": "object"
+    },
+    "GalleryPhoto": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Public http(s) link to the image",
+          "title": "Url"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "label"
+      ],
+      "title": "GalleryPhoto",
+      "type": "object"
+    },
+    "HighestBestUse": {
+      "additionalProperties": false,
+      "properties": {
+        "as_vacant": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Vacant"
+        },
+        "as_improved": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Improved"
+        }
+      },
+      "title": "HighestBestUse",
+      "type": "object"
+    },
+    "IncomeComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units"
+        },
+        "share": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Share of projected income, fraction",
+          "title": "Share"
+        },
+        "annual": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annual"
+        }
+      },
+      "title": "IncomeComponent",
+      "type": "object"
+    },
+    "InventorySeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "occupied": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Occupied",
+          "type": "array"
+        },
+        "vacant": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Vacant",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "occupied",
+        "vacant"
+      ],
+      "title": "InventorySeries",
+      "type": "object"
+    },
+    "Job": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "string"
+        },
+        "loan_number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Loan Number"
+        },
+        "report_date": {
+          "format": "date",
+          "title": "Report Date",
+          "type": "string"
+        },
+        "inspection_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inspection Date"
+        }
+      },
+      "required": [
+        "number",
+        "report_date"
+      ],
+      "title": "Job",
+      "type": "object"
+    },
+    "Link": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Public http(s) link to the image",
+          "title": "Url"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "Link",
+      "type": "object"
+    },
+    "Maps": {
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sales": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rentals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "plat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "zoning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "flood": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "Maps",
+      "type": "object"
+    },
+    "Market": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "sector": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sector"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region"
+        },
+        "setting": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Setting"
+        },
+        "trends": {
+          "$ref": "#/$defs/Trends",
+          "default": {
+            "value": null,
+            "sales_activity": null,
+            "population": null,
+            "employment": null
+          }
+        },
+        "rent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RentSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inventory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InventorySeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "demographics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DemographicsSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "vacancy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VacancySeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "quarterly_prices": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuarterlyPriceSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "transactions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransactionSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cap_rates": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CapRateSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "price_per_unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PricePerUnitSeries"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "highest_best_use": {
+          "$ref": "#/$defs/HighestBestUse",
+          "default": {
+            "as_vacant": null,
+            "as_improved": null
+          }
+        }
+      },
+      "title": "Market",
+      "type": "object"
+    },
+    "OperatingHistory": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "years": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "effective_gross_income": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Effective Gross Income",
+          "type": "array"
+        },
+        "expenses": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExpenseLine"
+          },
+          "title": "Expenses",
+          "type": "array"
+        },
+        "total_expenses": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Total Expenses",
+          "type": "array"
+        },
+        "net_operating_income": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Net Operating Income",
+          "type": "array"
+        }
+      },
+      "title": "OperatingHistory",
+      "type": "object"
+    },
+    "Ownership": {
+      "additionalProperties": false,
+      "properties": {
+        "recorded_owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recorded Owner"
+        },
+        "currently_listed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currently Listed"
+        },
+        "listing_amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Listing Amount"
+        },
+        "recordation_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recordation Date"
+        },
+        "prior_sales": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prior Sales"
+        }
+      },
+      "title": "Ownership",
+      "type": "object"
+    },
+    "Photos": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "front": {
+          "$ref": "#/$defs/Link"
+        },
+        "aerial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gallery": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GalleryPhoto"
+          },
+          "title": "Gallery",
+          "type": "array"
+        }
+      },
+      "required": [
+        "front"
+      ],
+      "title": "Photos",
+      "type": "object"
+    },
+    "PotentialGrossIncome": {
+      "additionalProperties": false,
+      "properties": {
+        "market_rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Market Rent Sf Year"
+        },
+        "components": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/IncomeComponent"
+          },
+          "title": "Components",
+          "type": "array"
+        },
+        "total": {
+          "$ref": "#/$defs/IncomeComponent",
+          "default": {
+            "name": null,
+            "units": null,
+            "share": null,
+            "annual": null
+          }
+        }
+      },
+      "title": "PotentialGrossIncome",
+      "type": "object"
+    },
+    "Preparer": {
+      "additionalProperties": false,
+      "properties": {
+        "firm_name": {
+          "title": "Firm Name",
+          "type": "string"
+        },
+        "tagline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tagline"
+        },
+        "prepared_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prepared By"
+        },
+        "quality_reviewer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality Reviewer"
+        },
+        "inspection_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inspection By"
+        }
+      },
+      "required": [
+        "firm_name"
+      ],
+      "title": "Preparer",
+      "type": "object"
+    },
+    "PricePerUnitSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "price_per_unit": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Price Per Unit",
+          "type": "array"
+        },
+        "treasury_10yr": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Treasury 10Yr",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "price_per_unit",
+        "treasury_10yr"
+      ],
+      "title": "PricePerUnitSeries",
+      "type": "object"
+    },
+    "ProForma": {
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProFormaLine"
+          },
+          "title": "Lines",
+          "type": "array"
+        },
+        "net_operating_income": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Net Operating Income"
+        }
+      },
+      "title": "ProForma",
+      "type": "object"
+    },
+    "ProFormaLine": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Basis"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ProFormaLine",
+      "type": "object"
+    },
+    "Property": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Address"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "type_detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type Detail"
+        },
+        "subtype": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subtype"
+        },
+        "type_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lower-case phrase for narrative text",
+          "title": "Type Description"
+        },
+        "year_built": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year Built"
+        },
+        "year_renovated": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year Renovated"
+        },
+        "units": {
+          "title": "Units",
+          "type": "integer"
+        },
+        "buildings": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Buildings"
+        },
+        "stories": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stories"
+        },
+        "elevators": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Elevators"
+        },
+        "gba_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gba Sf"
+        },
+        "nra_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nra Sf"
+        },
+        "land_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Land Sf"
+        },
+        "land_acres": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Land Acres"
+        },
+        "avg_unit_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Unit Sf"
+        },
+        "condition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Condition"
+        },
+        "condition_basis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Condition Basis"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality"
+        },
+        "occupancy": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occupancy"
+        },
+        "zoning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zoning"
+        },
+        "zoning_detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zoning Detail"
+        },
+        "property_rights": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Property Rights"
+        },
+        "ltb": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Land-to-building ratio as text, e.g. '1.90:1'",
+          "title": "Ltb"
+        }
+      },
+      "required": [
+        "address",
+        "type",
+        "units"
+      ],
+      "title": "Property",
+      "type": "object"
+    },
+    "QuarterlyPriceSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "quarters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Quarters",
+          "type": "array"
+        },
+        "mean": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Mean",
+          "type": "array"
+        },
+        "median": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Median",
+          "type": "array"
+        }
+      },
+      "required": [
+        "quarters",
+        "mean",
+        "median"
+      ],
+      "title": "QuarterlyPriceSeries",
+      "type": "object"
+    },
+    "Reconciliation": {
+      "additionalProperties": false,
+      "properties": {
+        "greater_than": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Greater Than"
+        },
+        "less_than": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Less Than"
+        }
+      },
+      "title": "Reconciliation",
+      "type": "object"
+    },
+    "RentRollSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "avg_unit_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Unit Sf"
+        },
+        "avg_rent_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Rent Month"
+        },
+        "avg_rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Rent Sf Year"
+        },
+        "total_annual": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Annual"
+        },
+        "occupancy": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occupancy"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "RentRollSummary",
+      "type": "object"
+    },
+    "RentRollUnit": {
+      "additionalProperties": false,
+      "properties": {
+        "no": {
+          "title": "No",
+          "type": "integer"
+        },
+        "lease_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lease Type"
+        },
+        "expiration": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expiration"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        },
+        "br": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Br"
+        },
+        "ba": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ba"
+        },
+        "unit_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Sf"
+        },
+        "rent_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rent Month"
+        },
+        "rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rent Sf Year"
+        },
+        "annual": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annual"
+        }
+      },
+      "required": [
+        "no"
+      ],
+      "title": "RentRollUnit",
+      "type": "object"
+    },
+    "RentSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "asking": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Asking",
+          "type": "array"
+        },
+        "effective": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Effective",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "asking",
+        "effective"
+      ],
+      "title": "RentSeries",
+      "type": "object"
+    },
+    "RentalsSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "avg_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Sf"
+        },
+        "avg_rent_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Rent Month"
+        },
+        "avg_rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Rent Sf Year"
+        },
+        "subject_units": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Units"
+        },
+        "subject_avg_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Avg Sf"
+        },
+        "subject_market_rent_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Market Rent Month"
+        },
+        "subject_market_rent_sf_year": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Market Rent Sf Year"
+        }
+      },
+      "title": "RentalsSummary",
+      "type": "object"
+    },
+    "SaleAdjustments": {
+      "additionalProperties": false,
+      "properties": {
+        "rights_conveyed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rights Conveyed"
+        },
+        "conditions_of_sale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditions Of Sale"
+        },
+        "market_conditions": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fraction, e.g. 0.05 = +5%",
+          "title": "Market Conditions"
+        },
+        "adjusted_price_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adjusted Price Per Unit"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality"
+        },
+        "quality_dir": {
+          "anyOf": [
+            {
+              "enum": [
+                "up",
+                "down",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality Dir"
+        },
+        "age_dir": {
+          "anyOf": [
+            {
+              "enum": [
+                "up",
+                "down",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Age Dir"
+        },
+        "units_dir": {
+          "anyOf": [
+            {
+              "enum": [
+                "up",
+                "down",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units Dir"
+        },
+        "unit_size_sf": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Size Sf"
+        },
+        "unit_size_dir": {
+          "anyOf": [
+            {
+              "enum": [
+                "up",
+                "down",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Size Dir"
+        },
+        "overall": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overall"
+        },
+        "final_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Final Per Unit"
+        }
+      },
+      "title": "SaleAdjustments",
+      "type": "object"
+    },
+    "SalesSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "avg_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Price"
+        },
+        "avg_units": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Units"
+        },
+        "avg_year_built": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Year Built"
+        },
+        "avg_adjusted_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Adjusted Per Unit"
+        },
+        "area_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Area Description"
+        }
+      },
+      "title": "SalesSummary",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Purpose"
+        },
+        "intended_use": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intended Use"
+        },
+        "valuation_premise": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valuation Premise"
+        },
+        "inspection_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inspection Type"
+        }
+      },
+      "title": "Scope",
+      "type": "object"
+    },
+    "Site": {
+      "additionalProperties": false,
+      "properties": {
+        "shape": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shape"
+        },
+        "flood_zone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flood Zone"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "county": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "County"
+        },
+        "parcel_number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parcel Number"
+        },
+        "accessibility": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accessibility"
+        },
+        "legal_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Legal Description"
+        },
+        "frontage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frontage"
+        },
+        "utilities": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Utilities"
+        }
+      },
+      "title": "Site",
+      "type": "object"
+    },
+    "TransactionSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "volume": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Volume",
+          "type": "array"
+        },
+        "median_price": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Median Price",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "volume",
+        "median_price"
+      ],
+      "title": "TransactionSeries",
+      "type": "object"
+    },
+    "Trends": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "sales_activity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sales Activity"
+        },
+        "population": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Population"
+        },
+        "employment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Employment"
+        }
+      },
+      "title": "Trends",
+      "type": "object"
+    },
+    "VacancySeries": {
+      "additionalProperties": false,
+      "properties": {
+        "years": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Years",
+          "type": "array"
+        },
+        "market": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Market",
+          "type": "array"
+        },
+        "regional": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Regional",
+          "type": "array"
+        },
+        "national": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "National",
+          "type": "array"
+        }
+      },
+      "required": [
+        "years",
+        "market",
+        "regional",
+        "national"
+      ],
+      "title": "VacancySeries",
+      "type": "object"
+    },
+    "Valuation": {
+      "additionalProperties": false,
+      "properties": {
+        "sales_comparison": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sales Comparison"
+        },
+        "income_cap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Income Cap"
+        },
+        "as_is_value": {
+          "title": "As Is Value",
+          "type": "number"
+        },
+        "effective_date": {
+          "format": "date",
+          "title": "Effective Date",
+          "type": "string"
+        },
+        "cap_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cap Rate"
+        },
+        "ffe_excluded": {
+          "default": false,
+          "title": "Ffe Excluded",
+          "type": "boolean"
+        },
+        "ffe_deduction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ffe Deduction"
+        },
+        "rent_loss": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rent Loss"
+        },
+        "market_conditions_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Annual rate, fraction",
+          "title": "Market Conditions Rate"
+        },
+        "conditions_of_sale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditions Of Sale"
+        },
+        "concluded_per_unit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concluded Per Unit"
+        },
+        "approach_range": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Spread between the two approaches",
+          "title": "Approach Range"
+        },
+        "reconciliation": {
+          "$ref": "#/$defs/Reconciliation",
+          "default": {
+            "greater_than": null,
+            "less_than": null
+          }
+        },
+        "emphasis": {
+          "$ref": "#/$defs/Emphasis",
+          "default": {
+            "sales_comparison": null,
+            "income_cap": null
+          }
+        }
+      },
+      "required": [
+        "as_is_value",
+        "effective_date"
+      ],
+      "title": "Valuation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "job": {
+      "$ref": "#/$defs/Job"
+    },
+    "client": {
+      "$ref": "#/$defs/Client"
+    },
+    "preparer": {
+      "$ref": "#/$defs/Preparer"
+    },
+    "property": {
+      "$ref": "#/$defs/Property"
+    },
+    "site": {
+      "$ref": "#/$defs/Site",
+      "default": {
+        "shape": null,
+        "flood_zone": null,
+        "location": null,
+        "county": null,
+        "parcel_number": null,
+        "accessibility": null,
+        "legal_description": null,
+        "frontage": null,
+        "utilities": null
+      }
+    },
+    "construction": {
+      "$ref": "#/$defs/Construction",
+      "default": {
+        "foundation": null,
+        "frame": null,
+        "exterior_walls": null,
+        "roof": null,
+        "heating": null,
+        "cooling": null,
+        "parking": null,
+        "plumbing_electrical": null
+      }
+    },
+    "scope": {
+      "$ref": "#/$defs/Scope",
+      "default": {
+        "purpose": null,
+        "intended_use": null,
+        "valuation_premise": null,
+        "inspection_type": null
+      }
+    },
+    "ownership": {
+      "$ref": "#/$defs/Ownership",
+      "default": {
+        "recorded_owner": null,
+        "currently_listed": null,
+        "listing_amount": null,
+        "recordation_date": null,
+        "prior_sales": null
+      }
+    },
+    "valuation": {
+      "$ref": "#/$defs/Valuation"
+    },
+    "photos": {
+      "$ref": "#/$defs/Photos"
+    },
+    "maps": {
+      "$ref": "#/$defs/Maps",
+      "default": {
+        "location": null,
+        "sales": null,
+        "rentals": null,
+        "plat": null,
+        "zoning": null,
+        "flood": null
+      }
+    },
+    "assessed_values": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AssessedValue"
+      },
+      "title": "Assessed Values",
+      "type": "array"
+    },
+    "market": {
+      "$ref": "#/$defs/Market",
+      "default": {
+        "source": null,
+        "sector": null,
+        "name": null,
+        "region": null,
+        "setting": null,
+        "trends": {
+          "employment": null,
+          "population": null,
+          "sales_activity": null,
+          "value": null
+        },
+        "rent": null,
+        "inventory": null,
+        "demographics": null,
+        "vacancy": null,
+        "quarterly_prices": null,
+        "transactions": null,
+        "cap_rates": null,
+        "price_per_unit": null,
+        "highest_best_use": {
+          "as_improved": null,
+          "as_vacant": null
+        }
+      }
+    },
+    "comparable_sales": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ComparableSale"
+      },
+      "title": "Comparable Sales",
+      "type": "array"
+    },
+    "comparable_sales_summary": {
+      "$ref": "#/$defs/SalesSummary",
+      "default": {
+        "avg_price": null,
+        "avg_units": null,
+        "avg_year_built": null,
+        "avg_adjusted_per_unit": null,
+        "area_description": null
+      }
+    },
+    "comparable_rentals": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ComparableRental"
+      },
+      "title": "Comparable Rentals",
+      "type": "array"
+    },
+    "comparable_rentals_summary": {
+      "$ref": "#/$defs/RentalsSummary",
+      "default": {
+        "avg_sf": null,
+        "avg_rent_month": null,
+        "avg_rent_sf_year": null,
+        "subject_units": null,
+        "subject_avg_sf": null,
+        "subject_market_rent_month": null,
+        "subject_market_rent_sf_year": null
+      }
+    },
+    "potential_gross_income": {
+      "$ref": "#/$defs/PotentialGrossIncome",
+      "default": {
+        "market_rent_sf_year": null,
+        "components": [],
+        "total": {
+          "annual": null,
+          "name": null,
+          "share": null,
+          "units": null
+        }
+      }
+    },
+    "rent_roll": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RentRollUnit"
+      },
+      "title": "Rent Roll",
+      "type": "array"
+    },
+    "rent_roll_summary": {
+      "$ref": "#/$defs/RentRollSummary",
+      "default": {
+        "avg_unit_sf": null,
+        "avg_rent_month": null,
+        "avg_rent_sf_year": null,
+        "total_annual": null,
+        "occupancy": null,
+        "note": null
+      }
+    },
+    "operating_history": {
+      "$ref": "#/$defs/OperatingHistory",
+      "default": {
+        "source": null,
+        "years": [],
+        "effective_gross_income": [],
+        "expenses": [],
+        "total_expenses": [],
+        "net_operating_income": []
+      }
+    },
+    "cap_rate_analysis": {
+      "$ref": "#/$defs/CapRateAnalysis",
+      "default": {
+        "indicators": [],
+        "concluded": null,
+        "adjusted": null
+      }
+    },
+    "pro_forma": {
+      "$ref": "#/$defs/ProForma",
+      "default": {
+        "lines": [],
+        "net_operating_income": null
+      }
+    },
+    "direct_capitalization": {
+      "$ref": "#/$defs/DirectCapitalization",
+      "default": {
+        "net_operating_income": null,
+        "cap_rate": null,
+        "indicated_value": null,
+        "indicated_value_per_unit": null,
+        "concluded_value": null
+      }
+    },
+    "annotations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Annotation"
+      },
+      "title": "Annotations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "job",
+    "client",
+    "preparer",
+    "property",
+    "valuation",
+    "photos"
+  ],
+  "title": "Commercial Evaluation Report data",
+  "type": "object",
+  "$id": "commercial_evaluation/1.0"
+}

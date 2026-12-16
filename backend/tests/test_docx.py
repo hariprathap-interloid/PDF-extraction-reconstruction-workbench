@@ -1001,3 +1001,232 @@ def test_word_renders_converted_fonts_in_place(converted):
     data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
     placed = text_placement(data, tmp / "word.pdf")
     assert placed["text_within_1pt_pct"] == 100.0, placed
+
+
+# ---------------------------------------------------------------- template mapping (API fields)
+
+TEMPLATE_MAPPING = {
+    "fields": [
+        {"key": "title", "label": "Report title", "element_ids": ["p1-t1"]},
+        {"key": "body", "element_ids": ["p1-t3"]},
+        {"key": "regions", "type": "table_row", "columns": [
+            {"key": "region", "element_ids": ["p1-t12"]}, {"key": "q1", "element_ids": ["p1-t13"]},
+            {"key": "q2", "element_ids": ["p1-t14"]}, {"key": "q3", "element_ids": ["p1-t15"]},
+        ]},
+    ]
+}
+SDTPR_ORDER = ["rPr", "alias", "tag", "id", "lock", "placeholder", "temporary", "showingPlcHdr", "dataBinding", "label", "tabIndex"]
+
+
+def test_template_mapping_api(client, sample_pdf):  # noqa: F811
+    """Mapping round trip: validation, content controls in the .docx, the API JSON,
+    and the mapping surviving a re-extraction."""
+    r = client.post("/api/pdf/upload", files={"file": ("test.pdf", sample_pdf.read_bytes(), "application/pdf")})
+    doc = r.json()["document_id"]
+    assert client.post(f"/api/pdf/{doc}/extract").status_code == 200
+    assert client.get(f"/api/pdf/{doc}/mapping").json()["fields"] == []
+
+    bad = {"fields": [{"key": "a", "element_ids": ["p1-t1"]}, {"key": "b", "element_ids": ["p1-t1"]}, {"key": "c", "element_ids": ["p1-p1"]}]}
+    r = client.put(f"/api/pdf/{doc}/mapping", json=bad)
+    assert r.status_code == 422 and "both 'a' and 'b'" in r.text, r.text
+    assert client.put(f"/api/pdf/{doc}/mapping", json={"fields": [{"key": "Bad Key", "element_ids": ["p1-t1"]}]}).status_code == 422
+
+    r = client.put(f"/api/pdf/{doc}/mapping", json=TEMPLATE_MAPPING)
+    assert r.status_code == 200, r.text
+    api = client.get(f"/api/pdf/{doc}/mapping/api-json").json()
+    assert api["template_current"] is False  # not built with it yet
+    assert api["example_payload"] == {
+        "title": "Quarterly Report — Test Document",
+        "body": api["example_payload"]["body"],
+        "regions": [{"region": "North", "q1": "1,204", "q2": "1,388", "q3": "1,502"}],
+    }
+    assert api["example_payload"]["body"].startswith("Serif body text")
+    assert api["json_schema"]["properties"]["regions"]["items"]["required"] == ["region", "q1", "q2", "q3"]
+
+    rep = client.post(f"/api/pdf/{doc}/docx").json()
+    assert rep["template_controls"] == {"body": 1, "regions": 1, "regions.q1": 1, "regions.q2": 1, "regions.q3": 1, "regions.region": 1, "title": 1}
+    api = client.get(f"/api/pdf/{doc}/mapping/api-json").json()
+    assert api["template_current"] is True and [f["controls"] for f in api["fields"]] == [1, 1, 1]
+    assert client.get(f"/api/pdf/{doc}/mapping/api-json?download=true").headers["content-disposition"].startswith("attachment")
+
+    body = etree.fromstring(zipfile.ZipFile(io.BytesIO(client.get(f"/api/pdf/{doc}/docx/download").content)).read("word/document.xml"))
+    sdts = body.iter(f"{{{W}}}sdt")
+    by_tag = {}
+    for s in sdts:
+        pr = s.find(f"{{{W}}}sdtPr")
+        _check_order(pr, SDTPR_ORDER)
+        by_tag[pr.find(f"{{{W}}}tag").get(f"{{{W}}}val")] = s
+    row = by_tag["regions"].find(f"{{{W}}}sdtContent")
+    assert [_local(c) for c in row] == ["tr"] and _local(by_tag["regions"].getparent()) == "tbl"
+    text = lambda el: "".join(t.text or "" for t in el.iter(f"{{{W}}}t"))  # noqa: E731
+    assert text(by_tag["title"]) == "Quarterly Report — Test Document"
+    assert text(by_tag["regions.q1"]) == "1,204"
+    assert len({s.find(f"{{{W}}}sdtPr/{{{W}}}id").get(f"{{{W}}}val") for s in by_tag.values()}) == len(by_tag)
+
+    # re-extracting keeps the mapping (it is user input, outside extraction/)
+    assert client.post(f"/api/pdf/{doc}/extract").status_code == 200
+    assert [f["key"] for f in client.get(f"/api/pdf/{doc}/mapping").json()["fields"]] == ["title", "body", "regions"]
+
+
+def test_word_template_controls_fill_and_reflow(tmp_path, sample_pdf):  # noqa: F811
+    """Word finds the controls by tag; the template looks like the PDF (every span
+    in place), and a long value put into a control rewraps and moves the text below."""
+    from app.docx.engine import build_docx
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+    from app.extraction.engine import extract_document
+    from app.schemas import Mapping
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    extract_document(sample_pdf, tmp_path / "extraction", "b" * 32)
+    build_docx(tmp_path / "extraction", tmp_path / "t.docx", mapping=Mapping.model_validate(TEMPLATE_MAPPING))
+    docx_to_pdf(tmp_path / "t.docx", tmp_path / "plain.pdf")
+    data = __import__("json").loads((tmp_path / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    assert text_placement(data, tmp_path / "plain.pdf")["text_within_1pt_pct"] == 100.0
+    value = "Filled from the API: " + "a much longer value than the PDF had, " * 6
+    docx_to_pdf(
+        tmp_path / "t.docx",
+        tmp_path / "filled.pdf",
+        edit=(
+            "foreach ($t in @('title', 'body', 'regions', 'regions.q1')) { if ($doc.SelectContentControlsByTag($t).Count -ne 1) { throw \"tag $t\" } }; "
+            f"$doc.SelectContentControlsByTag('body').Item(1).Range.Text = '{value}'"
+        ),
+    )
+
+    def below(pdf):
+        page = pymupdf.open(pdf)[0]
+        return page.search_for("Italic red Arial")[0].y0, page
+
+    y0, _ = below(tmp_path / "plain.pdf")
+    y1, page = below(tmp_path / "filled.pdf")
+    assert page.search_for("Filled from the API")
+    assert y1 - y0 > 10, (y0, y1)  # the value wrapped onto more lines and pushed the next paragraph down
+
+
+BOUND_MAPPING = {
+    "source": "test_document",
+    "fields": [
+        {"key": "title", "element_ids": ["p1-t1"], "path": "report.title"},
+        {"key": "subtitle", "element_ids": ["p1-t2"], "path": "report.not_there"},
+        {"key": "body", "element_ids": ["p1-t3"], "path": "report.body"},
+        {"key": "regions", "type": "table_row", "path": "regions", "columns": [
+            {"key": "region", "element_ids": ["p1-t12"], "path": "name"},
+            {"key": "q1", "element_ids": ["p1-t13"], "path": "q1", "format": "number"},
+            {"key": "q2", "element_ids": ["p1-t14"], "path": "q2", "format": "number"},
+            {"key": "q3", "element_ids": ["p1-t15"], "path": "q3", "format": "number"},
+        ], "drop_element_ids": [f"p1-t{i}" for i in range(16, 28)]},
+    ],
+}
+
+
+def test_fill_template_with_mock_data(client, sample_pdf, monkeypatch):  # noqa: F811
+    """Mock API data fills the tagged template: one row per item (the PDF's other
+    sample rows removed), formatted numbers, the PDF's text kept where the data has
+    no value, controls kept so the result stays a template; Word lays it out."""
+    from app.docx.render import word_available
+
+    assert "test_document" in [s["id"] for s in client.get("/api/mock/sources").json()["sources"]]
+    r = client.post("/api/pdf/upload", files={"file": ("test.pdf", sample_pdf.read_bytes(), "application/pdf")})
+    doc = r.json()["document_id"]
+    assert client.post(f"/api/pdf/{doc}/extract").status_code == 200
+    assert client.put(f"/api/pdf/{doc}/mapping", json={**BOUND_MAPPING, "source": "nope"}).status_code == 422
+    assert client.put(f"/api/pdf/{doc}/mapping", json=BOUND_MAPPING).status_code == 200
+    api = client.get(f"/api/pdf/{doc}/mapping/api-json").json()
+    assert [f["path"] for f in api["fields"]] == ["report.title", "report.not_there", "report.body", "regions"]
+
+    rep = client.post(f"/api/pdf/{doc}/docx/fill").json()  # builds the template first, data from the mapping's source
+    assert rep["source"] == "test_document" and rep["rows_written"] == 5 and rep["rows_removed"] == 3
+    status = {f["tag"]: f["status"] for f in rep["fields"]}
+    assert status["subtitle"] == "missing" and status["title"] == "filled" and status["regions"] == "rows"
+    assert client.get(f"/api/pdf/{doc}/docx/fill/report").json()["rows_written"] == 5
+
+    body = etree.fromstring(zipfile.ZipFile(io.BytesIO(client.get(f"/api/pdf/{doc}/docx/fill/download").content)).read("word/document.xml"))
+    text = lambda el: "".join(t.text or "" for t in el.iter(f"{{{W}}}t"))  # noqa: E731
+    tags = [(s.find(f"{{{W}}}sdtPr/{{{W}}}tag").get(f"{{{W}}}val"), s) for s in body.iter(f"{{{W}}}sdt")]
+    rows = [s for t, s in tags if t == "regions"]
+    assert [text(s) for s in rows] == ["North1,3101,4221,588", "South9901,1041,270", "East1,7021,6551,801", "West9059771,069", "Central1,1201,2101,333"]
+    assert not [t for t, _ in tags if t.endswith(":pdf-row")]
+    assert text(next(s for t, s in tags if t == "title")) == "Quarterly Report — Mock API Data"
+    assert text(next(s for t, s in tags if t == "subtitle")) == "Generated for extraction tests"  # kept, reported missing
+    ids = [s.find(f"{{{W}}}sdtPr/{{{W}}}id").get(f"{{{W}}}val") for _, s in tags]
+    assert len(set(ids)) == len(ids)
+
+    # the API's own response in the body, instead of the mock; an object is never written as text
+    rep = client.post(f"/api/pdf/{doc}/docx/fill", json={"report": {"title": {"a": 1}}, "regions": [{"name": "Only", "q1": 1, "q2": 2, "q3": 3}]}).json()
+    assert rep["source"] is None and rep["rows_written"] == 1
+    assert {f["tag"]: f["status"] for f in rep["fields"]}["title"] == "missing"
+    assert any("report.title is an object or array" in n for n in rep["notes"]), rep["notes"]
+
+    # Open in Word: a copy goes to word_edits/ (the filled file stays the workbench's)
+    import os
+
+    from app import storage
+
+    if os.name == "nt":
+        opened = []
+        monkeypatch.setattr(os, "startfile", lambda p: opened.append(Path(p)))
+        r = client.post(f"/api/pdf/{doc}/docx/fill/open")
+        assert r.status_code == 200, r.text
+        assert opened and opened[0].parent == storage.DATA_DIR / doc / "word_edits" and opened[0].suffix == ".docx"
+        assert opened[0].read_bytes() == client.get(f"/api/pdf/{doc}/docx/fill/download").content
+
+    if word_available():
+        client.post(f"/api/pdf/{doc}/docx/fill")
+        r = client.post(f"/api/pdf/{doc}/docx/fill/render")
+        assert r.status_code == 200, r.text
+        page = pymupdf.open(stream=client.get(f"/api/pdf/{doc}/docx/fill/rendered").content, filetype="pdf")[0]
+        words = page.get_text()
+        for v in ("Mock API Data", "Central", "1,333", "Generated for extraction tests"):
+            assert v in words, v
+
+
+def test_suggest_bindings_from_data(tmp_path, sample_pdf):  # noqa: F811
+    """Values found in the PDF's text (in any display format) become suggested
+    bindings: a text field, and a repeating row from an array of objects."""
+    import json
+
+    from app.docx.binding import suggest
+    from app.extraction.engine import extract_document
+
+    extract_document(sample_pdf, tmp_path / "extraction", "c" * 32)
+    ex = json.loads((tmp_path / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    data = {"doc": {"title": "Quarterly Report — Test Document"}, "regions": [
+        {"name": "North", "q1": 1204, "q2": 1388, "q3": 1502}, {"name": "South", "q1": 0, "q2": 0, "q3": 0}]}
+    s = suggest(data, ex, set())
+    title = next(t for t in s["text"] if t["path"] == "doc.title")
+    assert title["element_ids"] == ["p1-t1"]
+    row = next(r for r in s["rows"] if r["path"] == "regions")
+    cols = {c["path"]: (c["format"], c["element_ids"]) for c in row["columns"]}
+    assert cols["q1"] == ("number", ["p1-t13"]) and cols["name"][1] == ["p1-t12"], cols
+    assert not suggest(data, ex, {"p1-t1"})["text"] or all(t["path"] != "doc.title" for t in suggest(data, ex, {"p1-t1"})["text"])
+
+
+def test_fill_keeps_capitals_and_empties_unbound_cells(tmp_path, sample_pdf):  # noqa: F811
+    """Text the PDF sets in capitals stays in capitals; in written rows, cells
+    outside the mapped columns are left empty (the PDF's sample values are not
+    repeated as if they were data) and the report says so."""
+    from app.docx.engine import build_docx
+    from app.docx.fill import fill_docx
+    from app.extraction.engine import extract_document
+    from app.schemas import Mapping
+
+    extract_document(sample_pdf, tmp_path / "extraction", "d" * 32)
+    m = Mapping.model_validate({**BOUND_MAPPING, "fields": [
+        {"key": "regions", "type": "table_row", "path": "regions", "columns": [
+            {"key": "region", "element_ids": ["p1-t12"], "path": "name"}, {"key": "q1", "element_ids": ["p1-t13"], "path": "q1"}],
+         "drop_element_ids": [f"p1-t{i}" for i in range(16, 28)]},
+    ]})
+    build_docx(tmp_path / "extraction", tmp_path / "t.docx", mapping=m)
+    rep = fill_docx(tmp_path / "t.docx", tmp_path / "f.docx", m, {"regions": [{"name": "A", "q1": 1}, {"name": "B", "q1": 2}]})
+    body = etree.fromstring(zipfile.ZipFile(tmp_path / "f.docx").read("word/document.xml"))
+    rows = [s for s in body.iter(f"{{{W}}}sdt") if s.find(f"{{{W}}}sdtPr/{{{W}}}tag").get(f"{{{W}}}val") == "regions"]
+    assert ["".join(t.text or "" for t in r.iter(f"{{{W}}}t")) for r in rows] == ["A1", "B2"]  # q2, q3 not repeated
+    assert any("left empty" in n for n in rep.notes), rep.notes
+
+    from app.docx.fill import _fill_text
+
+    sdt = etree.fromstring(f'<w:sdt xmlns:w="{W}"><w:sdtContent><w:r><w:t>4810 SAN SIMEON DR</w:t></w:r></w:sdtContent></w:sdt>')
+    assert _fill_text(sdt, "4810 San Simeon Dr") is None  # the same text, kept as built
+    _fill_text(sdt, "12 Oak Ave")
+    assert "".join(sdt.itertext()) == "12 OAK AVE"

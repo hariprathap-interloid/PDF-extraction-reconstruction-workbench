@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Download, FileType, Flame, Loader2, RefreshCw, Ruler, ScanEye } from 'lucide-react'
+import { Braces, Download, FileType, Flame, Loader2, RefreshCw, Ruler, ScanEye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -166,6 +166,9 @@ export function WordView() {
               <Button size="xs" variant="outline" onClick={measure} disabled={!!busy}>
                 {busy === 'measure' ? <Loader2 className="animate-spin" /> : <Ruler />} Measure
               </Button>
+              <Button size="xs" variant="outline" onClick={() => setView('mapping')} title="Map text to API fields (content controls)">
+                <Braces /> Mapping
+              </Button>
               <Button size="xs" asChild>
                 <a href={api.docxDownloadUrl(docId)} download>
                   <Download /> .docx
@@ -205,6 +208,16 @@ export function WordView() {
                   <Stat label="Tab stops" value={report.counts.tabs ?? 0} />
                   <Stat label="File size" value={formatBytes(report.size_bytes)} hint={`${report.duration_ms} ms`} />
                 </div>
+                {report.mapping_updated_at && (
+                  <InfoNote>
+                    Tagged template: {report.counts['template-fields'] ?? 0} API field(s) written as {report.counts['template-controls'] ?? 0} content
+                    control(s) (mapping saved {report.mapping_updated_at}). The API JSON is in{' '}
+                    <button type="button" className="cursor-pointer underline" onClick={() => setView('mapping')}>
+                      Template Mapping
+                    </button>
+                    .
+                  </InfoNote>
+                )}
                 <div className="rounded-md border text-xs">
                   <div className="bg-muted/50 px-2 py-1 text-[11px] font-semibold uppercase">Fonts</div>
                   {report.fonts.map((f) => (

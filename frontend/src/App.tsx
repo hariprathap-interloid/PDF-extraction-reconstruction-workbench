@@ -1,4 +1,4 @@
-import { Check, FileSearch, FileType, FileUp, GitCompareArrows, Layers, ScanEye, FileText } from 'lucide-react'
+import { Braces, Check, FileSearch, FileType, FileUp, GitCompareArrows, Layers, ScanEye, FileText } from 'lucide-react'
 import { useStore, type View } from '@/lib/store'
 import { cn, formatBytes } from '@/lib/utils'
 import { UploadView } from '@/views/UploadView'
@@ -7,6 +7,7 @@ import { InspectorView } from '@/views/InspectorView'
 import { PreviewView } from '@/views/PreviewView'
 import { ComparisonView } from '@/views/ComparisonView'
 import { WordView } from '@/views/WordView'
+import { MappingView } from '@/views/MappingView'
 
 const NAV: { view: View; label: string; icon: typeof FileUp; done: (s: Record<string, boolean | undefined>) => boolean }[] = [
   { view: 'upload', label: 'Upload', icon: FileUp, done: (s) => !!s.uploaded },
@@ -15,6 +16,7 @@ const NAV: { view: View; label: string; icon: typeof FileUp; done: (s: Record<st
   { view: 'preview', label: 'Regenerated Preview', icon: ScanEye, done: (s) => !!s.reconstructed },
   { view: 'comparison', label: 'Comparison', icon: GitCompareArrows, done: (s) => !!s.compared },
   { view: 'word', label: 'Word Export', icon: FileType, done: (s) => !!s.docx },
+  { view: 'mapping', label: 'Template Mapping', icon: Braces, done: () => false },
 ]
 
 export default function App() {
@@ -90,6 +92,7 @@ export default function App() {
           {view === 'preview' && <PreviewView />}
           {view === 'comparison' && <ComparisonView />}
           {view === 'word' && <WordView />}
+          {view === 'mapping' && <MappingView />}
         </main>
       </div>
     </div>

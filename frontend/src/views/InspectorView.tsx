@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Braces,
   ChevronLeft,
   ChevronRight,
   Crop,
   Eye,
   EyeOff,
   FileSearch,
+  FileType,
   Image as ImageIcon,
   Layers,
   Search,
@@ -166,7 +168,14 @@ export function InspectorView() {
           <Button size="icon" variant="ghost" aria-label="Zoom in" onClick={() => setScale((s) => Math.min(5, +(s + 0.2).toFixed(2)))}>
             <ZoomIn />
           </Button>
-          <div className="text-muted-foreground ml-auto hidden text-[11px] lg:block">
+          <Separator orientation="vertical" className="mx-1 !h-5" />
+          <Button size="xs" variant="ghost" onClick={() => setView('word')} title="Open the Word export of this document">
+            <FileType /> Word Export
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => setView('mapping')} title="Map text to API fields for a Word template">
+            <Braces /> Template Mapping
+          </Button>
+          <div className="text-muted-foreground ml-auto hidden text-[11px] xl:block">
             Original PDF (pdf.js) · {pageInfo.width.toFixed(1)}×{pageInfo.height.toFixed(1)} pt · rot {pageInfo.rotation}° · click a box to select
           </div>
         </div>
@@ -424,6 +433,7 @@ function PropertyPanel({
 }) {
   const [showGlyphs, setShowGlyphs] = useState(false)
   const [showItems, setShowItems] = useState(false)
+  const { setView, setPendingMap } = useStore()
   const b = el.bbox
   const p0 = toPdf(page.to_pdf_matrix, b[0], b[3])
   const p1 = toPdf(page.to_pdf_matrix, b[2], b[1])
@@ -448,6 +458,19 @@ function PropertyPanel({
           </Badge>
         </div>
         <div className="text-muted-foreground text-[11px]">{el.extraction.method}</div>
+        {el.type === 'text' && (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setPendingMap({ ids: [el.id], page: el.page })
+              setView('mapping')
+            }}
+            title="Make this text an API field of the Word template"
+          >
+            <Braces /> Map to API field
+          </Button>
+        )}
         {el.extraction.notes.map((n, i) => (
           <div key={i} className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
             {n}

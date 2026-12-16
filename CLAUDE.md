@@ -7,7 +7,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (27 tests, ~110 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (32 tests, ~110 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Milestone snapshots (Word export): `backend/.venv/Scripts/python backend/scripts/snapshot.py <label> [--code=<backend dir>]` writes `snapshots/<label>/` (gitignored): per corpus document the .docx, Word's render, the engine report and metrics. `--compare <A> <B>` writes `snapshots/compare_<A>_vs_<B>.md`. To snapshot an older commit: `git worktree add --detach <dir> <commit>`, pass `--code=<dir>/backend`, then `git worktree remove`. Take one at the end of every milestone; the user compares milestones with them.
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
@@ -16,7 +16,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 ## Architecture
 
 - `backend/app/main.py`: FastAPI routes. The spec's 8 endpoints plus helpers; `POST /reconstruct?engine=raw|json` (**raw is the default**).
-- `backend/app/storage.py`: `backend/data/<32-hex id>/` holds `original.pdf`, `meta.json`, `extraction/`, `reconstructed.pdf`, `reconstruction.json` and `comparison/`.
+- `backend/app/storage.py`: `backend/data/<32-hex id>/` holds `original.pdf`, `meta.json`, `extraction/`, `reconstructed.pdf`, `reconstruction.json` and `comparison/`, plus the Word export files, `mapping.json` (template mapping: user input, kept on re-extract) and the fill files (`filled.docx`, `fill_report.json`, `filled_render.pdf`; `word_edits/` holds copies opened in Word).
 - `extraction/engine.py` orchestrates:
   - `raw_store.py`: lossless raw store in `extraction/raw/store/` (manifest, decoded page content, every reachable object written with pikepdf `unparse`, streams still encoded).
   - `page.py`: text (`get_texttrace`), paths/clips/groups (`get_drawings(extended=True)`), images and shadings (`get_image_info` + `get_bboxlog`). Paint order = `seqno`, which equals the bboxlog index.
@@ -37,13 +37,20 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - `model.py` holds the blocks;
   - `ooxml/` holds the lxml writers;
   - `render.py` drives Word COM through PowerShell (measurement only);
-  - `measure.py` computes text placement.
+  - `measure.py` computes text placement;
+  - `mapping.py`: template mapping (which text elements are API fields). Mapped runs carry `Run.tag` (set on spans before runs merge) and are written as content controls (`w:sdt`, tag = field key; whole paragraphs get a block-level control unless they anchor objects); a `table_row` field wraps its sample row in an `sdt` (row tag = key, cell tags = `key.column`). `api_json` builds the API contract (fields, tags, example payload from the PDF text, JSON Schema, fill notes). Routes: `GET/PUT /mapping`, `GET /mapping/api-json`; `POST /docx` applies the saved mapping. Without a mapping the output is unchanged.
+  - `binding.py`: data paths (`a.b[0].c`, patterns `{path|format}`), value formats (objects and arrays are never values), and `suggest`. Text fields: whole-span matches of every formatted value. Rows: visual lines by baseline; item/line pairs assigned best-first; then short values matched in the line. Other sample rows (`_table_rows`) by column alignment and style, stopping at headers, "Avg"/total rows and wide gaps.
+  - `fill.py`: fills a tagged template with data:
+    - copies a row control per item, empties cells outside the mapped columns, and removes `<key>:pdf-row` rows;
+    - keeps the PDF text when a value is missing, leaves unchanged values as built, and keeps capitals;
+    - reports characters the embedded subsets lack (from the fontTable's de-obfuscated fonts).
+- `backend/app/mock_sources.py`: mock GET APIs, `backend/mocks/<id>.json` (+ optional `<id>.schema.json`), or the folder `WORKBENCH_MOCK_DIR` names. Routes: `GET /api/mock/sources`, `GET /api/mock/data?source=`, `GET /api/pdf/{id}/mapping/suggest?source=`, `POST /docx/fill` (mock source or JSON body), `GET /docx/fill/report`, `POST /docx/fill/render`, `GET /docx/fill/rendered`, `GET /docx/fill/download`, `POST /docx/fill/open` (Windows: opens a copy in Word).
 - `comparison/engine.py`: PyMuPDF renders at the same DPI; mean/max diff, % differing pixels (max channel diff > threshold, default 32), Gaussian SSIM on luminance, inferno heatmap.
 - `frontend/src`:
   - `lib/store.tsx`: hash routing `#/<view>?doc=<id>`.
   - `lib/api.ts`, `lib/types.ts`: these mirror `schemas.py`, so keep them in sync.
   - `lib/geom.ts`: PyMuPDF space → PDF space → pdf.js viewport.
-  - `views/*`: the 6 steps (the last is `WordView.tsx`, Word Export).
+  - `views/*`: the 7 steps (`WordView.tsx` Word Export, `MappingView.tsx` Template Mapping: click text to build fields, bind them to mock data paths, Suggest, build the tagged template, API JSON, Preview: fill with mock data and show Word's render). The Inspector links to both ("Map to API field" on a text element goes through `store.pendingMap`).
   - `components/ui/*`: hand-written shadcn components (no shadcn CLI). Tailwind v4 via `@tailwindcss/vite`, pdf.js v6 (`render({canvas, viewport})`, worker via `?url`).
 
 ## Invariants (don't break)

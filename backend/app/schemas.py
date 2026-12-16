@@ -193,6 +193,99 @@ class DocxReport(BaseModel):
     fonts: list[DocxFont]
     limitations: list[Limitation]
     inputs_used: list[str]
+    template_controls: dict[str, int] = Field(default_factory=dict)  # tag -> content controls written (mapping applied)
+    mapping_updated_at: Optional[str] = None  # the mapping this build used (None: no mapping)
+
+
+FIELD_KEY = r"^[a-z][a-z0-9_]{0,63}$"
+ValueFormat = Literal["text", "number", "number1", "number2", "currency", "currency2", "percent", "percent1", "percent2", "date", "date_short", "date_us"]
+
+
+class MappingColumn(BaseModel):
+    """One column of a repeating table row: the elements of the sample row's cell."""
+
+    key: str = Field(pattern=FIELD_KEY)
+    label: str = ""
+    element_ids: list[str] = Field(default_factory=list)
+    path: str = ""  # in one array item of the API data (e.g. "rent_month")
+    format: ValueFormat = "text"
+
+
+class MappingField(BaseModel):
+    """An API field the template exposes. text: the elements' text becomes one
+    content control (tag = key). table_row: the table row holding the columns'
+    elements is the repeating row (row tag = key, cell tags = key.column)."""
+
+    key: str = Field(pattern=FIELD_KEY)
+    label: str = ""
+    type: Literal["text", "table_row"] = "text"
+    element_ids: list[str] = Field(default_factory=list)
+    columns: list[MappingColumn] = Field(default_factory=list)
+    # binding to the API data: text: a path or a "{path|format} ..." pattern; table_row: an array of objects
+    path: str = ""
+    format: ValueFormat = "text"
+    drop_element_ids: list[str] = Field(default_factory=list)  # table_row: text of the PDF's other sample rows (removed when filling)
+
+
+class Mapping(BaseModel):
+    """User input (data/<id>/mapping.json): which extracted text is API data."""
+
+    document_id: str = ""
+    source: Optional[str] = None  # mock API source the paths were picked from (backend/mocks/<id>.json)
+    fields: list[MappingField] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class TemplateField(BaseModel):
+    """One field of the API JSON: where it is and what the PDF had there."""
+
+    key: str
+    label: str
+    type: Literal["text", "table_row"]
+    tag: str  # content control tag in the .docx (table_row: the row's tag)
+    path: str = ""  # where the value comes from in the API data ("" = not bound)
+    format: str = "text"
+    pages: list[int]
+    bbox: Optional[BBox] = None  # union of the elements' boxes on the first page (PyMuPDF space)
+    element_ids: list[str]
+    example: Any  # text field: the PDF's text; table_row: one row object
+    columns: list[dict[str, Any]] = Field(default_factory=list)  # table_row: key, label, tag, example
+    missing_element_ids: list[str] = Field(default_factory=list)  # in the mapping but not in this extraction
+    controls: Optional[int] = None  # content controls written for it in the last .docx build (None: not built since)
+
+
+class FillField(BaseModel):
+    tag: str
+    path: str
+    status: Literal["filled", "missing", "rows"]  # missing: path absent or null (the PDF's text is kept)
+    value: Optional[str] = None  # text fields: the text written
+    rows: Optional[int] = None  # table rows: rows written
+    uncovered: str = ""  # characters the run's embedded font (a PDF subset) does not have
+
+
+class FillReport(BaseModel):
+    document_id: str
+    source: Optional[str]  # mock source, or None when the data came in the request
+    output_file: str
+    duration_ms: float
+    fields: list[FillField]
+    controls_filled: int
+    rows_written: int
+    rows_removed: int  # the PDF's own sample rows, replaced by the data's rows
+    notes: list[str] = Field(default_factory=list)
+
+
+class TemplateApi(BaseModel):
+    """GET /mapping/api-json: the contract between the template and the API."""
+
+    document_id: str
+    source_file: str
+    template_file: str  # the .docx download (built with this mapping)
+    template_current: bool  # the .docx was built after the mapping was last saved
+    fields: list[TemplateField]
+    example_payload: dict[str, Any]
+    json_schema: dict[str, Any]
+    fill_notes: list[str]
 
 
 class PageComparison(BaseModel):

@@ -1,4 +1,4 @@
-import type { ComparisonResult, DocumentInfo, DocxReport, Element, Engine, Extraction, ExtractionSummary, ReconstructionReport } from './types'
+import type { ComparisonResult, DocumentInfo, DocxReport, Element, Engine, Extraction, ExtractionSummary, FillRender, FillReport, Mapping, MockSource, ReconstructionReport, Suggestions, TemplateApi } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -49,6 +49,21 @@ export const api = {
     req<ComparisonResult>(`${base}/${id}/docx/compare?dpi=${dpi}&threshold=${threshold}`, { method: 'POST' }),
   docxComparison: (id: string) => req<ComparisonResult>(`${base}/${id}/docx/comparison`),
   docxDownloadUrl: (id: string) => `${base}/${id}/docx/download`,
+  mapping: (id: string) => req<Mapping>(`${base}/${id}/mapping`),
+  saveMapping: (id: string, m: Mapping) =>
+    req<Mapping>(`${base}/${id}/mapping`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) }),
+  templateApi: (id: string) => req<TemplateApi>(`${base}/${id}/mapping/api-json`),
+  templateApiDownloadUrl: (id: string) => `${base}/${id}/mapping/api-json?download=true`,
+  mockSources: () => req<{ sources: MockSource[]; dir: string }>('/api/mock/sources'),
+  mockData: (source: string) => req<unknown>(`/api/mock/data?source=${encodeURIComponent(source)}`),
+  suggest: (id: string, source: string) => req<Suggestions>(`${base}/${id}/mapping/suggest?source=${encodeURIComponent(source)}`),
+  fill: (id: string, source: string) =>
+    req<FillReport>(`${base}/${id}/docx/fill?source=${encodeURIComponent(source)}`, { method: 'POST' }),
+  fillReport: (id: string) => req<FillReport>(`${base}/${id}/docx/fill/report`),
+  fillRender: (id: string) => req<FillRender>(`${base}/${id}/docx/fill/render`, { method: 'POST' }),
+  fillRenderedUrl: (id: string, bust?: string | number) => `${base}/${id}/docx/fill/rendered${bust ? `?v=${bust}` : ''}`,
+  fillDownloadUrl: (id: string) => `${base}/${id}/docx/fill/download`,
+  fillOpen: (id: string) => req<{ opened: string }>(`${base}/${id}/docx/fill/open`, { method: 'POST' }),
   docxRenderedUrl: (id: string, bust?: string | number) => `${base}/${id}/docx/rendered${bust ? `?v=${bust}` : ''}`,
   originalUrl: (id: string) => `${base}/${id}/original`,
   previewUrl: (id: string, bust?: string | number) => `${base}/${id}/preview${bust ? `?v=${bust}` : ''}`,

@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api } from './api'
 import type { ComparisonResult, DocumentInfo, Extraction, ReconstructionReport } from './types'
 
-export type View = 'upload' | 'extraction' | 'inspector' | 'preview' | 'comparison' | 'word'
-export const VIEWS: View[] = ['upload', 'extraction', 'inspector', 'preview', 'comparison', 'word']
+export type View = 'upload' | 'extraction' | 'inspector' | 'preview' | 'comparison' | 'word' | 'mapping'
+export const VIEWS: View[] = ['upload', 'extraction', 'inspector', 'preview', 'comparison', 'word', 'mapping']
 
 function readHash(): { view: View; doc: string | null } {
   const h = window.location.hash.replace(/^#\/?/, '')
@@ -28,6 +28,9 @@ interface Ctx {
   setComparison: (c: ComparisonResult | null) => void
   version: number
   bump: () => void
+  /** text elements the Inspector sent to the mapping step (added to the selection there) */
+  pendingMap: { ids: string[]; page: number } | null
+  setPendingMap: (p: { ids: string[]; page: number } | null) => void
 }
 
 const StoreCtx = createContext<Ctx | null>(null)
@@ -41,6 +44,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [report, setReport] = useState<ReconstructionReport | null>(null)
   const [comparison, setComparison] = useState<ComparisonResult | null>(null)
   const [version, setVersion] = useState(() => Date.now())
+  const [pendingMap, setPendingMap] = useState<{ ids: string[]; page: number } | null>(null)
 
   useEffect(() => {
     const next = `#/${view}${docId ? `?doc=${docId}` : ''}`
@@ -114,8 +118,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setComparison,
       version,
       bump: () => setVersion(Date.now()),
+      pendingMap,
+      setPendingMap,
     }),
-    [view, docId, doc, refreshDoc, extraction, loadExtraction, report, comparison, version],
+    [view, docId, doc, refreshDoc, extraction, loadExtraction, report, comparison, version, pendingMap],
   )
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>
 }

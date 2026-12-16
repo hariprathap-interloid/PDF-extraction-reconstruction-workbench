@@ -1,0 +1,14 @@
+{
+  "report": {
+    "title": "Quarterly Report — Mock API Data",
+    "subtitle": "Filled from the mock API",
+    "body": "This paragraph comes from the mock API. It is longer than the text the PDF had at this place, so Word wraps it onto more lines and moves everything below it down the page."
+  },
+  "regions": [
+    {"name": "North", "q1": 1310, "q2": 1422, "q3": 1588},
+    {"name": "South", "q1": 990, "q2": 1104, "q3": 1270},
+    {"name": "East", "q1": 1702, "q2": 1655, "q3": 1801},
+    {"name": "West", "q1": 905, "q2": 977, "q3": 1069},
+    {"name": "Central", "q1": 1120, "q2": 1210, "q3": 1333}
+  ]
+}

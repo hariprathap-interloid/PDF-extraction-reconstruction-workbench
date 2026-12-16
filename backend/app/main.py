@@ -3,28 +3,35 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import storage
+from . import mock_sources, storage
 from .comparison.engine import compare_documents
+from .docx.binding import suggest as suggest_bindings
 from .docx.engine import build_docx
+from .docx.fill import fill_docx
+from .docx.mapping import api_json, validate as validate_mapping
 from .docx.measure import align_pages, text_placement
 from .docx.render import WordUnavailable, docx_to_pdf
 from .extraction.engine import extract_document
 from .reconstruction.engine import reconstruct
 from .reconstruction.raw_engine import reconstruct_raw
-from .schemas import ComparisonResult, DocumentInfo, DocxReport, Element, ExtractionSummary, ReconstructionReport
+from .schemas import ComparisonResult, DocumentInfo, DocxReport, Element, ExtractionSummary, FillReport, Mapping, ReconstructionReport, TemplateApi
 from .services.upload import InvalidPDF, inspect_pdf
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-DOCX_FILES = ("reconstructed.docx", "docx_report.json", "docx_render.pdf", "docx_render.aligned.pdf")
+FILL_FILES = ("filled.docx", "fill_report.json", "filled_render.pdf")
+DOCX_FILES = ("reconstructed.docx", "docx_report.json", "docx_render.pdf", "docx_render.aligned.pdf", *FILL_FILES)
 
 app = FastAPI(title="PDF Extraction & Reconstruction Workbench", version="0.1.0")
 app.add_middleware(
@@ -50,6 +57,12 @@ def _set_status(doc_id: str, **flags: bool) -> None:
     info = _meta(doc_id)
     info.status.update(flags)
     storage.write_json(_dir(doc_id) / "meta.json", info.model_dump())
+
+
+def _mapping(doc_id: str) -> Mapping | None:
+    """The template mapping (user input). Kept outside extraction/: re-extracting keeps it."""
+    p = _dir(doc_id) / "mapping.json"
+    return Mapping.model_validate(storage.read_json(p)) if p.exists() else None
 
 
 def _require(path: Path, what: str) -> Path:
@@ -259,7 +272,7 @@ def run_docx(document_id: str) -> DocxReport:
     """Build an editable .docx from the extraction directory only (never the original)."""
     d = _dir(document_id)
     _require(d / "extraction" / "extraction.json", "Extraction")
-    report = build_docx(d / "extraction", d / "reconstructed.docx", document_id, title=Path(_meta(document_id).file_name).stem)
+    report = build_docx(d / "extraction", d / "reconstructed.docx", document_id, title=Path(_meta(document_id).file_name).stem, mapping=_mapping(document_id))
     storage.write_json(d / "docx_report.json", report.model_dump())
     (d / "docx_render.pdf").unlink(missing_ok=True)
     shutil.rmtree(d / "docx_comparison", ignore_errors=True)
@@ -333,3 +346,174 @@ def docx_comparison_image(document_id: str, page: int, kind: str) -> FileRespons
 def docx_rendered(document_id: str) -> FileResponse:
     p = _require(_dir(document_id) / "docx_render.pdf", "Word render")
     return FileResponse(p, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ template mapping
+
+
+@app.get("/api/pdf/{document_id}/mapping", response_model=Mapping)
+def get_mapping(document_id: str) -> Mapping:
+    """The template mapping; an empty one when none was saved yet."""
+    return _mapping(document_id) or Mapping(document_id=document_id)
+
+
+@app.put("/api/pdf/{document_id}/mapping", response_model=Mapping)
+def put_mapping(document_id: str, mapping: Mapping) -> Mapping:
+    """Save the mapping (which text elements are API fields). The .docx must be
+    rebuilt to carry it (POST /docx applies the saved mapping)."""
+    d = _dir(document_id)
+    data = storage.read_json(_require(d / "extraction" / "extraction.json", "Extraction"))
+    errors = validate_mapping(mapping, data)
+    if errors:
+        raise HTTPException(422, errors)
+    if mapping.source is not None:
+        try:
+            mock_sources.load_data(mapping.source)
+        except mock_sources.UnknownSource:
+            raise HTTPException(422, [f"unknown mock data source '{mapping.source}'"])
+    mapping.document_id = document_id
+    mapping.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    storage.write_json(d / "mapping.json", mapping.model_dump())
+    for stale in FILL_FILES:  # filled with the previous mapping
+        (d / stale).unlink(missing_ok=True)
+    return mapping
+
+
+@app.get("/api/pdf/{document_id}/mapping/api-json", response_model=TemplateApi)
+def get_mapping_api_json(document_id: str, download: bool = Query(False)) -> TemplateApi | JSONResponse:
+    """The API contract: fields with their tags and positions, an example payload
+    (the PDF's own text) and a JSON Schema for the data the template takes."""
+    d = _dir(document_id)
+    data = storage.read_json(_require(d / "extraction" / "extraction.json", "Extraction"))
+    mapping = _mapping(document_id) or Mapping(document_id=document_id)
+    report = DocxReport.model_validate(storage.read_json(d / "docx_report.json")) if (d / "docx_report.json").exists() else None
+    current = bool(report and mapping.updated_at and report.mapping_updated_at == mapping.updated_at)
+    result = api_json(mapping, data, report.template_controls if current else None, current, f"/api/pdf/{document_id}/docx/download")
+    if download:
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(_meta(document_id).file_name).stem) or "document"
+        return JSONResponse(result.model_dump(), headers={"Content-Disposition": f'attachment; filename="{stem}.template-api.json"'})
+    return result
+
+
+# ------------------------------------------------------------------ mock API data and filling
+
+
+def _mock(source: str):
+    try:
+        return mock_sources.load_data(source)
+    except mock_sources.UnknownSource:
+        raise HTTPException(404, f"Unknown mock data source '{source}'")
+    except ValueError as exc:
+        raise HTTPException(422, f"Mock data source '{source}' is not valid JSON: {exc}")
+
+
+@app.get("/api/mock/sources")
+def mock_source_list() -> dict:
+    """Mock GET APIs to fill templates with: backend/mocks/<id>.json (WORKBENCH_MOCK_DIR)."""
+    return {"sources": mock_sources.list_sources(), "dir": str(mock_sources.MOCK_DIR)}
+
+
+@app.get("/api/mock/data")
+def mock_data(source: str) -> object:
+    """The sample response of one mock API."""
+    return _mock(source)
+
+
+@app.get("/api/pdf/{document_id}/mapping/suggest")
+def suggest_mapping(document_id: str, source: str) -> dict:
+    """Bindings proposed by matching the mock data's values (in every display format)
+    against the extracted text: text fields and repeating table rows. Elements already
+    in the saved mapping are skipped."""
+    d = _dir(document_id)
+    data = storage.read_json(_require(d / "extraction" / "extraction.json", "Extraction"))
+    mapping = _mapping(document_id) or Mapping()
+    owned = {e for f in mapping.fields for e in [*f.element_ids, *f.drop_element_ids, *(x for c in f.columns for x in c.element_ids)]}
+    return suggest_bindings(_mock(source), data, owned)
+
+
+def _current_template(document_id: str) -> tuple[Path, Mapping]:
+    """The tagged .docx built with the saved mapping (rebuilt when it is older)."""
+    d = _dir(document_id)
+    mapping = _mapping(document_id)
+    if mapping is None or not mapping.fields:
+        raise HTTPException(409, "Save a template mapping with at least one field first")
+    report = DocxReport.model_validate(storage.read_json(d / "docx_report.json")) if (d / "docx_report.json").exists() else None
+    if report is None or report.mapping_updated_at != mapping.updated_at or not (d / "reconstructed.docx").exists():
+        run_docx(document_id)
+    return d / "reconstructed.docx", mapping
+
+
+@app.post("/api/pdf/{document_id}/docx/fill", response_model=FillReport)
+def fill_template(document_id: str, source: Optional[str] = Query(None), data: Optional[dict] = Body(None)) -> FillReport:
+    """Fill the tagged template with API data: the JSON body when given, else the mock
+    source (query, or the mapping's). Writes filled.docx (still editable, controls kept)."""
+    d = _dir(document_id)
+    template, mapping = _current_template(document_id)
+    src = None
+    if data is None:
+        src = source or mapping.source
+        if not src:
+            raise HTTPException(422, "Give API data in the request body or a mock source")
+        data = _mock(src)
+    (d / "filled_render.pdf").unlink(missing_ok=True)
+    report = fill_docx(template, d / "filled.docx", mapping, data, document_id, src)
+    storage.write_json(d / "fill_report.json", report.model_dump())
+    return report
+
+
+@app.get("/api/pdf/{document_id}/docx/fill/report", response_model=FillReport)
+def get_fill_report(document_id: str) -> FillReport:
+    return FillReport.model_validate(storage.read_json(_require(_dir(document_id) / "fill_report.json", "Filled document")))
+
+
+@app.post("/api/pdf/{document_id}/docx/fill/render")
+def render_filled(document_id: str) -> dict:
+    """Lay the filled document out with Microsoft Word and export it to PDF (preview)."""
+    d = _dir(document_id)
+    filled = _require(d / "filled.docx", "Filled document")
+    try:
+        starts = docx_to_pdf(filled, d / "filled_render.pdf")
+    except WordUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(500, str(exc))
+    import pymupdf
+
+    with pymupdf.open(d / "filled_render.pdf") as doc:
+        pages = doc.page_count
+    return {"word_pages": pages, "pdf_pages": _meta(document_id).page_count, "section_starts": starts}
+
+
+@app.get("/api/pdf/{document_id}/docx/fill/rendered")
+def filled_rendered(document_id: str) -> FileResponse:
+    p = _require(_dir(document_id) / "filled_render.pdf", "Word render of the filled document")
+    return FileResponse(p, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/pdf/{document_id}/docx/fill/download")
+def download_filled(document_id: str) -> FileResponse:
+    p = _require(_dir(document_id) / "filled.docx", "Filled document")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(_meta(document_id).file_name).stem) or "document"
+    return FileResponse(
+        p,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=f"{stem}.filled.docx",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/pdf/{document_id}/docx/fill/open")
+def open_filled_in_word(document_id: str) -> dict:
+    """Local use only: open a copy of the filled document in Word on this machine, for
+    editing (the copy, so the workbench can fill again while it is open)."""
+    d = _dir(document_id)
+    filled = _require(d / "filled.docx", "Filled document")
+    if os.name != "nt":
+        raise HTTPException(503, "Opening in Word needs the workbench to run on Windows with Microsoft Word.")
+    edits = d / "word_edits"
+    edits.mkdir(exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(_meta(document_id).file_name).stem) or "document"
+    copy = edits / f"{stem}.filled-{time.strftime('%Y%m%d-%H%M%S')}.docx"
+    shutil.copyfile(filled, copy)
+    os.startfile(copy)  # noqa: S606 - local workbench: the user's own Word
+    return {"opened": str(copy)}

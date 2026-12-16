@@ -64,6 +64,7 @@ class Span:
     x1_trim: float = 0.0  # right edge without trailing spaces
     fields: list = field(default_factory=list)  # (start, end, instruction): characters that are a field's result
     marker: str | None = None  # a list marker split off the start of a fragment ("1.", "•")
+    tag: str | None = None  # template: API field of the element (content control)
 
     @property
     def family(self) -> str:
@@ -416,6 +417,7 @@ def _run(s: Span, text: str, spacing: float, base_line: float) -> Run:
         char_spacing=round(spacing * 20) / 20,
         baseline_shift=round((base_line - s.baseline) * 2) / 2,
         source_ids=[s.id],
+        tag=s.tag,
     )
 
 
@@ -488,16 +490,26 @@ def _with_fields(s: Span, runs: list[Run]) -> list[Run]:
 
 def _line_runs(ln: Line, split_spaces: bool) -> list[Run]:
     runs: list[Run] = []
-    for pc in ln.pieces:
+    spans = [pc.span for pc in ln.pieces]
+    for i, pc in enumerate(ln.pieces):
         if pc.kind == "span":
             runs += _with_fields(pc.span, _span_runs(pc.span, ln.baseline, split_spaces))
-        elif pc.kind == "tab":
-            runs.append(_run(pc.ref, "\t", 0.0, ln.baseline))
+            continue
+        if pc.kind == "tab":
+            r = _run(pc.ref, "\t", 0.0, ln.baseline)
         else:  # gap rendered as a space whose width is fitted to the gap
             adv = pc.ref.word_adv(" ")
             if adv is None:
                 adv = 0.25 * pc.ref.size
-            runs.append(_run(pc.ref, " ", pc.width - adv, ln.baseline))
+            r = _run(pc.ref, " ", pc.width - adv, ln.baseline)
+        # a gap belongs to a field only inside it (both neighbours tagged alike); a tab never
+        before = next((s for s in reversed(spans[:i]) if s), None)
+        after = next((s for s in spans[i + 1 :] if s), None)
+        r.tag = before.tag if pc.kind != "tab" and before and after and before.tag == after.tag else None
+        runs.append(r)
+    for r in runs:
+        if r.field:
+            r.tag = None  # PAGE / NUMPAGES results are Word's, not data
     return runs
 
 
@@ -593,7 +605,9 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
                 prev_text = runs[-1].text if runs else ""
                 if not prev_text.endswith((" ", "-", "\u00ad")):
                     ref = next(pc.span for pc in ln.pieces if pc.span)
-                    runs.append(_run(ref, " ", ref.cs, ln.baseline))
+                    sp = _run(ref, " ", ref.cs, ln.baseline)
+                    sp.tag = ref.tag if runs and runs[-1].tag == ref.tag else None
+                    runs.append(sp)
             runs += _line_runs(ln, split_spaces=not justify)
         runs = _merge_runs(runs)
 
@@ -951,7 +965,7 @@ def build_section(page: dict, spans: list, stats: Counter, frame: list | None = 
     return Section(page["number"], width, height, margin_t, margin_b, margin_l, margin_r, blocks)
 
 
-def rotated_textbox(e: dict, plan: FontPlan | None, stats: Counter) -> TextBox | None:
+def rotated_textbox(e: dict, plan: FontPlan | None, stats: Counter, tag: str | None = None) -> TextBox | None:
     """Rotated text as a text box: the glyph origins are taken into the text's
     own frame (x along the writing direction, y down from the baseline), laid
     out like flowing text there, and the frame is rotated back onto the page."""
@@ -968,6 +982,8 @@ def rotated_textbox(e: dict, plan: FontPlan | None, stats: Counter) -> TextBox |
     spans = [sp for sp in build_spans(e2, plan) if sp.text.strip()]
     if not spans:
         return None
+    for sp in spans:
+        sp.tag = tag
     # exactly the text's width: the box does not wrap (bodyPr wrap="none"), and Word
     # pushes the text to the far end of a wider frame at 270 degrees (measured)
     w = max(sp.x1 for sp in spans)
@@ -1056,9 +1072,11 @@ def _running_section(page: dict, running, pi: int, spans: list, tables: list, ob
     return section
 
 
-def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
+def build_model(data: dict, fonts: FontSet, read=None, raster=None, tags: dict[str, str] | None = None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
     """read: asset reader of the extraction dir (images); raster: fallback.Rasterizer
-    for areas Word cannot draw natively. None leaves them out (reported)."""
+    for areas Word cannot draw natively. None leaves them out (reported).
+    tags: element id -> API field tag (template); its runs become content controls."""
+    tags = tags or {}
     from .fallback import missing_areas, render_written
     from .floats import ImageCache, Leftover, anchor, image_picture, path_shape, release_cell_fills, soft_masked
     from .model import Picture, Shape
@@ -1100,13 +1118,15 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[Doc
             dx, dy = P["direction"]["value"]
             plan = fonts.for_element(e)
             if abs(dx - 1) > 1e-3 or abs(dy) > 1e-3:
-                tb = rotated_textbox(e, plan, stats)
+                tb = rotated_textbox(e, plan, stats, tags.get(e["id"]))
                 if tb is None:
                     stats["blank-fragments"] += 1  # only spaces
                 else:
                     boxes.append(tb)
                 continue
             parts = build_spans(e, plan)
+            for s in parts:
+                s.tag = tags.get(e["id"])
             if len(parts) > 1:
                 stats["spans-split-by-position"] += 1
             for s in parts:

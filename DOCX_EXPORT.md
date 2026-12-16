@@ -67,6 +67,55 @@ Status: **milestone M5**: text as flowing paragraphs with embedded TrueType font
   - Initials and inline notes look like markers too ("R. Okafor", "(a) Year-to-date"). So a numbered or lettered item needs a neighbour in the same column with the previous or next number, and dashes, middle dots and unmapped glyphs need a second item of the same look. Anything else stays literal text.
 - **Package** (`backend/app/docx/ooxml/`): `document.xml`, header and footer parts, `numbering.xml`, `styles.xml`, `settings.xml`, `fontTable.xml`, relationships and content types, written with lxml + zipfile in WordprocessingML schema order.
 
+## Template mapping (API fields)
+
+The **Template Mapping** step turns the export into a template that a backend fills with API data. The workbench produces the tagged `.docx` and the API JSON; filling is done by your backend.
+
+- **Mapping.** Click the text on the page that comes from the API (or use *Map to API field* on a text element in the Inspector). A *text* field is one or more text elements; a *table row* field takes one cell of a sample row per column. Saved as `data/<id>/mapping.json` (user input, kept when the document is re-extracted; ids that no longer exist are reported).
+- **Template.** *Build tagged template* rebuilds the `.docx` with the mapping: mapped text becomes content controls (`w:sdt`, rich text) tagged with the field key, keeping the PDF's text, so the template looks like the PDF. A table row field wraps its row in a control tagged with the field key; its cells are tagged `<field>.<column>`. Without a mapping the export is unchanged.
+- **API JSON** (`GET /api/pdf/{id}/mapping/api-json`, also a download): every field with its tag, pages and box, the PDF's text as the example value, an example payload, a JSON Schema, and notes on how to fill the controls (keep the first run's formatting without its fitted `w:spacing`; copy the tagged row per array item).
+- **Checked in Word** (`test_word_template_controls_fill_and_reflow`): Word finds each control by tag, the template places every span where the PDF has it, and a long value put into a control rewraps and moves the text below down.
+- **Limits.** Selection is by whole extracted text spans: a label and a value drawn as one span cannot be split. Images are not fields yet. Cards, fallback pictures and fixed line heights do not grow with longer values yet (see the adaptive-objects plan).
+
+### Mock API data, filling and the Word preview
+
+The mapping step can also fill the template itself, from sample API responses, and show the result as Word lays it out.
+
+- **Mock sources.** Each `backend/mocks/<id>.json` is the sample response of one GET API, with an optional `<id>.schema.json` (its `title` and `description` are shown). Set `WORKBENCH_MOCK_DIR` to use another folder. Included: `commercial_evaluation` (copied from the mapping wizard project) and `test_document` (for `samples/test_document.pdf`). Pick one with *Mock API data*. It is saved in the mapping as `source`.
+- **Bindings.** A text field has a `path` into the data (`property.address.street`, `rent_roll[0].unit`) or a pattern (`{address.city}, {address.state}`), and a `format`:
+  - text;
+  - number, number1, number2 (1,310);
+  - currency, currency2 ($1,310);
+  - percent, percent1, percent2 (a share: 0.12 is 12%);
+  - date (June 4, 2026), date_short (06/04/2026), date_us (6/4/2026).
+
+  A table row field binds to an array of objects, and each column has a path inside one item. *Other sample rows in the PDF* lists the text of the PDF's other rows: they are tagged `<field>:pdf-row` and removed when the field is filled with an array. Path inputs offer the data's paths, and show the value they resolve to.
+- **Suggest.** Every value of the data, written in every format, is matched against whole text spans of the page.
+  - *Text fields:* a match becomes a suggested field. Values under 3 characters and bare 1–3 digit numbers are not matched on their own.
+  - *Table rows:* an array becomes a suggested row when at least 2 distinctive values of one item lie on one visual line (spans whose baselines are within 1.5 pt). Zero values are not used here (0, 0%, $0 match too much by chance).
+    - Item/line pairs are assigned best match first: each item gets its own line and each cell one column, so items with equal values don't take each other's rows.
+    - The best-matched row becomes the sample. The item's other values, short ones included, are then matched in that line.
+  - *Other sample rows:* the PDF's other rows of that table are found geometrically. Lines above and below the sample, within its width and in its text style, whose text lines up with (or a single span covers) at least 2 of its columns. The walk stops at:
+    - a gap wider than 2.5 row pitches;
+    - a line in another style (a header);
+    - a first column of another kind (an "Avg" row under numbers);
+    - a line holding a distinctive value the data gives outside the array (a total).
+  - Each table suggestion says when the data has a different number of items than the PDF has rows. Suggestions skip elements already mapped. Review them before adding: a coincidental match is possible, and other sample rows show with dashed outlines on the page.
+- **Fill** (`POST /api/pdf/{id}/docx/fill?source=`; or POST the API's own response as the JSON body). It rebuilds the template when the mapping changed since it was built, then writes `filled.docx`.
+  - *Text controls:* each gets its value. A value equal to the template's text is left as built. Text the PDF sets in capitals gets the value in capitals.
+  - *Table rows:* the row is copied once per item, each copy in its own row control. Cells outside the mapped columns are left empty in the written rows, so the PDF's sample values are not repeated as data, and the report says so. The PDF's other sample rows are removed.
+  - *Missing values:* a path that is missing or null keeps the PDF's text and is reported as missing. A path to an object or array is reported too; it is never written as JSON.
+  - The filled document keeps its content controls, so it is still a template.
+  - The fill report (`fill_report.json`) lists each tag's path, status and value, rows written and removed, and the characters the PDF's embedded font subsets do not have (Word draws those in a fallback font).
+- **Preview.** *Fill with mock data & preview* fills, then renders the filled document with Microsoft Word (`POST .../docx/fill/render`, `filled_render.pdf`). The Word pages replace the page view while the Preview tab is open.
+- **Edit.** *Filled .docx* downloads it. *Open in Word* (Windows, local workbench only) copies it to `data/<id>/word_edits/` and opens the copy in Word, so filling again does not touch your edits.
+- **Limits.**
+  - Values longer than the PDF's push the following text down. Cards, boxes, fallback pictures and fixed line heights keep their size, so text can run past them. More rows than the PDF had can add pages.
+  - Columns of a table row that are not bound stay empty in the written rows.
+  - A summary row in the data rows' style, without a value the data gives elsewhere (e.g. "Concluded Cap Rate 7.00%"), can be taken for a data row. Check the dashed rows.
+  - Measured on the commercial evaluation report: the mock fills 7 tables (48 rows; 41 PDF sample texts removed). The Word render has 17 pages for the PDF's 16 (the pro forma has one more line than the PDF).
+  - Images (`photos`) and arrays of plain values are not bindable yet.
+
 ## Measuring it
 
 The **Measure** step (`POST /api/pdf/{id}/docx/compare`) has Microsoft Word open the .docx and export it to PDF (COM through PowerShell). The comparison engine then measures that render against the original:

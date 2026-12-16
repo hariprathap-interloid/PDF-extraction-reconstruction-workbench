@@ -7,7 +7,8 @@ points; writers convert to twips / half-points / EMU.
 M1 has sections, paragraphs and runs; tables carry layout regions (columns)
 and, from M2, ruled tables with borders, shading and merged cells. M3 adds
 floating shapes, pictures and text boxes; M4 header/footer blocks, fields and
-lists. Equations (OMML) come later.
+lists. Template tags (API fields) mark runs and table rows as content controls.
+Equations (OMML) come later.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class Run:
     baseline_shift: float = 0.0  # points, positive raises (w:position)
     source_ids: list[str] = field(default_factory=list)  # extracted element ids
     field: str | None = None  # a field instruction (PAGE, NUMPAGES); text is its current result
+    tag: str | None = None  # template: API field this text belongs to (written as a content control)
 
     def same_format(self, o: "Run") -> bool:
         return (
@@ -40,6 +42,7 @@ class Run:
             and self.color == o.color
             and abs(self.char_spacing - o.char_spacing) < 0.025
             and abs(self.baseline_shift - o.baseline_shift) < 1e-6
+            and self.tag == o.tag
         )
 
 
@@ -161,6 +164,7 @@ class Table:
     kind: str = "layout"  # layout (borderless regions) | grid (a real table)
     row_heights: list[float | None] = field(default_factory=list)  # minimum heights (trHeight atLeast)
     header_rows: int = 0  # leading rows repeated on a new page (tblHeader)
+    row_tags: dict[int, str] = field(default_factory=dict)  # template: row index -> repeating-row tag
     source_ids: list[str] = field(default_factory=list)
 
 
@@ -223,3 +227,4 @@ class DocModel:
     default_family: str = "Arial"
     default_size: float = 10.0
     lists: list[ListDef] = field(default_factory=list)
+    field_labels: dict[str, str] = field(default_factory=dict)  # template: tag -> label (content control title)
