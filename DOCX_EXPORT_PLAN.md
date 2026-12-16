@@ -50,6 +50,17 @@ Goal: build an editable Word document (.docx) from the extraction alone (the ori
     - fallback pictures and shapes do not grow with a table that grows around them;
     - objects inside table cells are anchored to body paragraphs, not to their cell;
     - the W-9 EIN boxes are still only partly framed.
+- **M4 done (headers, footers, lists).** `running.py` finds text repeated at the same baseline (digits masked, within 1 pt; footers measured from the page bottom) on at least half the pages, in the top or bottom 12%. Each page's band (everything on those lines) becomes that section's header/footer part, with the objects inside its zone; pages whose parts differ only in the page number (and positions within 0.05 pt) share one part (Chrome: 14 of 15 headers), and pages without one reference an empty part (a section would inherit the previous one). Page numbers become `PAGE` (zero-padded `PAGE \# "00"`) and `NUMPAGES` fields. List items (a marker before text; numbered items need a neighbour in sequence in the same column) become `numbering.xml` lists.
+  - Chrome: header and footer on 15 of 16 pages; insp: footer on all pages (its header stays in the body: no gap to the subtitle); W-9: header on pages 2-6 and 75 list items in 7 lists.
+  - W-9 text within 1 pt 94.12% → 94.51%, SSIM 0.812 → 0.822 (page 2 +0.037). Every other document is unchanged (sub-pixel differences only).
+  - **Measured in Word:**
+    - the whole header/footer layer, text included, is drawn below the body's behind-text objects, so a band stays in the body when a body object or fallback picture covers its text;
+    - a list paragraph must state its whole indent (`left` and `hanging`/`firstLine`), or the missing attribute comes from the list level;
+    - with no hanging indent, the number's tab goes to the next tab stop, so a stop is written where the PDF's text starts (lists whose lines wrap back under the marker).
+  - **Editing:** inserting an item renumbers the list, including its continuation on the next page (`test_word_list_item_inserted_renumbers`); a section that overflows repeats its header and footer with the updated page number (`test_word_overflow_repeats_header_and_footer`).
+  - **Open:**
+    - a line that starts with a marker-like token ("J. Smith …") always starts a new paragraph, even when it is then kept as text;
+    - lists are single-level (nested lists become separate lists with their own indents).
 - **Changes from the plan below:**
   - styles, settings and fontTable are written by one module, `ooxml/parts.py`;
   - the API uses its own routes (`/docx`, `/docx/compare`, ...) rather than `reconstruct?engine=docx`, because the output is a .docx and its comparison is a Word render;
@@ -104,6 +115,7 @@ backend/app/docx/
   tables.py       table detection from ruling lines, rectangles and fills
   floats.py       shapes, pictures, anchoring, cell fills under objects (M3)
   fallback.py     pictures of areas Word cannot draw, from the raw-store PDF (M3)
+  running.py      running headers/footers and page-number fields (M4)
   fonts.py        font repair, conversion and embedding (.odttf)
   engine.py       orchestration and report
   ooxml/
@@ -155,14 +167,14 @@ backend/app/docx/
 
 ## Milestones (each measured with SSIM before moving on)
 
-Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`, `m2` (retaken with the Skia and ReportLab samples added; same code), `m3`.
+Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`, `m2` (retaken with the Skia and ReportLab samples added; same code), `m3`, `m4`.
 
 | # | Scope | Done when |
 |---|---|---|
 | M1 | package writer, sections, paragraphs and runs, embedded TrueType fonts, `engine=docx` API, download button, Word-based measurement | the test doc opens in Word, text matches, SSIM measured |
 | M2 (done) | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
 | M3 (done) | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
-| M4 | lists, headers and footers (multiple columns done early, see Status) | corpus documents are structured correctly |
+| M4 (done) | lists, headers and footers (multiple columns done early, see Status) | corpus documents are structured correctly |
 | M5 | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
 | Later | equations (OMML) | none yet |
 

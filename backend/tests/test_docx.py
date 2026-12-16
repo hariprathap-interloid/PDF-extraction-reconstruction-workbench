@@ -24,7 +24,7 @@ WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
 
 # schema sequence of the children we write (ECMA-376 CT_PPr / CT_RPr / CT_SectPr)
-PPR_ORDER = ["pStyle", "keepNext", "widowControl", "tabs", "spacing", "ind", "jc", "rPr", "sectPr"]
+PPR_ORDER = ["pStyle", "keepNext", "widowControl", "numPr", "tabs", "spacing", "ind", "jc", "rPr", "sectPr"]
 RPR_ORDER = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "color", "spacing", "w", "kern", "position", "sz", "szCs", "lang"]
 SECT_ORDER = ["headerReference", "footerReference", "type", "pgSz", "pgMar", "cols", "docGrid"]
 
@@ -596,3 +596,180 @@ def test_docx_fallback_picture_holds_only_missing_content(tmp_path):
     cx = int(pics[0].find(f"{{{WP}}}extent").get("cx")) / 12700
     cy = int(pics[0].find(f"{{{WP}}}extent").get("cy")) / 12700
     assert abs(cx - 200) <= 2 and abs(cy - 100) <= 2, (cx, cy)  # the gradient's area, not the green box's
+
+
+# ------------------------------------------------------ M4: headers, footers, lists
+
+
+NUMBERED = ["First numbered step.", "Second numbered step.", "Third numbered step."]
+
+
+@pytest.fixture(scope="module")
+def running(tmp_path_factory):
+    """Three pages with a running header (text + rule), a 'Page N of 3' footer,
+    a bulleted list (one item wraps under its text), a numbered list 1-3 that
+    continues 4-5 on page 2, a separate list 8-9 at another indent, and lines
+    that only look like list items. On page 3 the header touches the body."""
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    tmp = tmp_path_factory.mktemp("running")
+    doc = pymupdf.open()
+    for n in range(1, 4):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((40, 40), "ACME Survey Report", fontname="helv", fontsize=9)
+        page.draw_line((40, 47), (555, 47), color=(0.2, 0.4, 0.7), width=1)
+        page.insert_text((40, 810), "Confidential", fontname="helv", fontsize=8)
+        page.insert_text((500, 810), f"Page {n} of 3", fontname="helv", fontsize=8)
+        if n == 1:
+            page.insert_text((40, 100), "Introduction to the survey and its findings.", fontname="helv", fontsize=10)
+            page.insert_text((50, 130), "\u2022 First bullet item.", fontname="helv", fontsize=10)
+            page.insert_text((50, 144), "\u2022 Second bullet item that is long enough to wrap onto", fontname="helv", fontsize=10)
+            text_x = 50 + pymupdf.get_text_length("\u2022 ", "helv", 10)
+            page.insert_text((text_x, 158), "a second line under its text.", fontname="helv", fontsize=10)
+            page.insert_text((50, 172), "\u2022 Third bullet item.", fontname="helv", fontsize=10)
+            for i, t in enumerate(NUMBERED):
+                page.insert_text((50, 210 + 16 * i), f"{i + 1}. {t}", fontname="helv", fontsize=10)
+            page.insert_text((40, 280), "R. Okafor signed the report.", fontname="helv", fontsize=10)
+            page.insert_text((40, 300), "(a) Year-to-date figures only.", fontname="helv", fontsize=10)
+        elif n == 2:
+            page.insert_text((40, 100), "Continued from the previous page.", fontname="helv", fontsize=10)
+            for i, t in enumerate(["Fourth numbered step.", "Fifth numbered step."]):
+                page.insert_text((50, 130 + 16 * i), f"{i + 4}. {t}", fontname="helv", fontsize=10)
+            page.insert_text((40, 190), "A separate list:", fontname="helv", fontsize=10)
+            for i, t in enumerate(["Eighth rule of the club.", "Ninth rule of the club."]):
+                page.insert_text((80, 210 + 16 * i), f"{i + 8}. {t}", fontname="helv", fontsize=10)
+        else:
+            page.insert_text((40, 51), "Body text right under the header line.", fontname="helv", fontsize=9)
+            page.insert_text((40, 100), "Last page body.", fontname="helv", fontsize=10)
+    pdf = tmp / "running.pdf"
+    doc.save(pdf)
+    extract_document(pdf, tmp / "extraction", "e" * 32)
+    rep = build_docx(tmp / "extraction", tmp / "out.docx")
+    return tmp, rep
+
+
+def _paras(root):
+    for p in root.iter(f"{{{W}}}p"):
+        text = "".join(t.text or "" for t in p.iter(f"{{{W}}}t"))
+        num = p.find(f"{{{W}}}pPr/{{{W}}}numPr/{{{W}}}numId")
+        yield text, (num.get(f"{{{W}}}val") if num is not None else None)
+
+
+def test_docx_headers_footers_and_lists(running):
+    tmp, rep = running
+    c = rep.counts
+    assert c["header-pages"] == 2 and c["header-kept-in-body"] == 1, c  # page 3: no gap to the body
+    assert c["footer-pages"] == 3 and c["footer-parts"] == 1, c  # pages differ only in the page number
+    assert c["header-parts"] == 2, c  # pages 1-2 share one; page 3 gets an empty one (no inheritance)
+    assert c["header-objects"] == 2, c  # the rule under the header, on pages 1-2
+    assert any("header" in l.message and "1 page(s)" in l.message and "gap" in l.message for l in rep.limitations)
+    z = zipfile.ZipFile(tmp / "out.docx")
+    ct = z.read("[Content_Types].xml").decode()
+    for part in ("/word/header1.xml", "/word/header2.xml", "/word/footer1.xml", "/word/numbering.xml"):
+        assert part in ct, part
+    rels = z.read("word/_rels/document.xml.rels").decode()
+    assert "relationships/header" in rels and "relationships/footer" in rels and "relationships/numbering" in rels
+    doc = etree.fromstring(z.read("word/document.xml"))
+    for sp in doc.iter(f"{{{W}}}sectPr"):
+        _check_order(sp, SECT_ORDER)
+        assert sp.find(f"{{{W}}}headerReference") is not None and sp.find(f"{{{W}}}footerReference") is not None
+    for p in doc.iter(f"{{{W}}}pPr"):
+        _check_order(p, PPR_ORDER)
+    # footer: page number fields; header: the text, the rule as a shape
+    ftr = etree.fromstring(z.read("word/footer1.xml"))
+    instr = [t.text.strip() for t in ftr.iter(f"{{{W}}}instrText")]
+    assert instr == ["PAGE", "NUMPAGES"], instr
+    hdr = [etree.fromstring(z.read(f"word/header{i}.xml")) for i in (1, 2)]
+    texts = ["".join(t.text or "" for t in h.iter(f"{{{W}}}t")) for h in hdr]
+    assert "ACME Survey Report" in texts and "" in texts, texts
+    assert any(len(list(h.iter(f"{{{WPS}}}wsp"))) == 1 for h in hdr)
+    body = "".join(t.text or "" for t in doc.iter(f"{{{W}}}t"))
+    assert body.count("ACME Survey Report") == 1 and "Confidential" not in body  # only page 3's stays in the body
+    # lists
+    paras = dict(_paras(doc))
+    nums = {t: paras[t] for t in [*NUMBERED, "Fourth numbered step.", "Fifth numbered step."]}
+    assert len(set(nums.values())) == 1 and None not in nums.values(), nums  # one list across the page break
+    eight, nine = paras["Eighth rule of the club."], paras["Ninth rule of the club."]
+    assert eight == nine and eight not in nums.values()
+    bullets = [n for t, n in paras.items() if "bullet item" in t]
+    assert len(bullets) == 3 and len(set(bullets)) == 1 and None not in bullets
+    assert any("a second line under its text." in t for t, n in paras.items() if n == bullets[0])  # wrapped item stays one paragraph
+    for t in ("R. Okafor signed the report.", "(a) Year-to-date figures only."):
+        assert paras.get(t, "missing") is None, (t, paras.get(t, "missing"))  # literal text, not a list
+    num = etree.fromstring(z.read("word/numbering.xml"))
+    lvl_order = ["start", "numFmt", "suff", "lvlText", "lvlJc", "pPr", "rPr"]
+    absn = {a.get(f"{{{W}}}abstractNumId"): a for a in num.iter(f"{{{W}}}abstractNum")}
+    for a in absn.values():
+        _check_order(a.find(f"{{{W}}}lvl"), lvl_order)
+    names = [_local(c) for c in num]
+    assert names == sorted(names), names  # all abstractNums before the nums
+
+    def lvl(num_id, tag):
+        a = absn[num.find(f"{{{W}}}num[@{{{W}}}numId='{num_id}']/{{{W}}}abstractNumId").get(f"{{{W}}}val")]
+        return a.find(f"{{{W}}}lvl/{{{W}}}{tag}").get(f"{{{W}}}val")
+
+    assert lvl(nums[NUMBERED[0]], "start") == "1" and lvl(eight, "start") == "8"
+    assert lvl(nums[NUMBERED[0]], "lvlText") == "%1." and lvl(bullets[0], "numFmt") == "bullet"
+
+
+def test_word_renders_running_text_and_lists_in_place(running):
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = running
+    assert docx_to_pdf(tmp / "out.docx", tmp / "word.pdf") == [1, 2, 3]
+    data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    placed = text_placement(data, tmp / "word.pdf")
+    assert placed["text_spans_found"] == placed["text_spans_checked"], placed
+    assert placed["text_within_1pt_pct"] == 100.0, placed
+    doc = pymupdf.open(tmp / "word.pdf")
+    for i, page in enumerate(doc):
+        assert page.search_for(f"Page {i + 1} of 3"), i
+
+
+def test_word_list_item_inserted_renumbers(running):
+    """Editability: add an item after 'Second numbered step.' (Enter at its end,
+    as a user does): the new item is numbered 3, and the items after it,
+    including those on the next page, move up by one."""
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = running
+    docx_to_pdf(
+        tmp / "out.docx",
+        tmp / "added.pdf",
+        edit="$r = $doc.Content; [void]$r.Find.Execute('Second numbered step.'); $r.InsertParagraphAfter(); $r.Paragraphs.Item(1).Next().Range.InsertBefore('Inserted step.')",
+    )
+    doc = pymupdf.open(tmp / "added.pdf")
+    text = " ".join(" ".join(p.get_text().split()) for p in doc)
+    for n, t in [(3, "Inserted step."), (4, "Third numbered step."), (5, "Fourth numbered step."), (6, "Fifth numbered step."), (8, "Eighth rule")]:
+        assert f"{n}. {t}" in text, (n, t, text)
+
+
+def test_word_overflow_repeats_header_and_footer(running):
+    """A section that overflows onto a new Word page carries its header, its
+    footer and an updated page number with it."""
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = running
+    docx_to_pdf(
+        tmp / "out.docx",
+        tmp / "long.pdf",
+        edit="$r = $doc.Content; [void]$r.Find.Execute('Introduction to the survey'); $r.InsertAfter(' ' + ('Many more words typed into the introduction. ' * 400))",
+    )
+    doc = pymupdf.open(tmp / "long.pdf")
+    assert doc.page_count >= 4
+    for i, page in enumerate(doc):
+        assert page.search_for(f"Page {i + 1} of {doc.page_count}"), (i, doc.page_count)
+    assert page_has_header(doc[1]), "the overflow page repeats page 1's header"
+
+
+def page_has_header(page) -> bool:
+    hit = page.search_for("ACME Survey Report")
+    return bool(hit) and hit[0].y1 < 60

@@ -7,7 +7,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (20 tests, ~65 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (24 tests, ~135 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Milestone snapshots (Word export): `backend/.venv/Scripts/python backend/scripts/snapshot.py <label> [--code=<backend dir>]` writes `snapshots/<label>/` (gitignored): per corpus document the .docx, Word's render, the engine report and metrics. `--compare <A> <B>` writes `snapshots/compare_<A>_vs_<B>.md`. To snapshot an older commit: `git worktree add --detach <dir> <commit>`, pass `--code=<dir>/backend`, then `git worktree remove`. Take one at the end of every milestone; the user compares milestones with them.
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
@@ -31,6 +31,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - `regions.py` finds columns and side-by-side blocks (written as borderless layout tables);
   - `tables.py` detects tables from rules and fills (before regions; a table is one solid box there);
   - `floats.py` turns other paths into shapes and images into pictures, anchors them to body paragraphs, and moves the fill of a shaded cell under an object into a shape;
+  - `running.py` finds running headers/footers (text repeated at the same baseline on most pages) and page-number fields; `layout._running_section` decides per page whether a band can leave the body;
   - `fallback.py` compares the raw-engine page (text removed) with a render of the written shapes/pictures/table paths and writes only the missing pixels as transparent pictures (shadings, unresolved images, soft-masked fills);
   - `model.py` holds the blocks;
   - `ooxml/` holds the lxml writers;
@@ -102,6 +103,10 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Chrome shadows: a faint fill painted right after a `soft-mask-content` image with the same bbox. `floats.soft_masked` detects it; it is not written as a shape (its visible part lands in a fallback picture).
 - Don't trust shading boxes (±2^31) or Chrome's clip `scope_seqno` (inferred; several chains share a seqno) to locate content: that produced whole-page pictures. The pixel comparison in `fallback.py` does not depend on them.
 - The comparison renders a `/Rotate` page as displayed, while the Word section is unrotated, so SSIM on such pages drops as more graphics are written (test document page 2).
+- Word draws the whole header/footer layer, text included, below the body's behind-text objects (measured). A band therefore stays in the body when a body object covers its text.
+- A list paragraph must write its whole `w:ind` (`left` even when 0, and `hanging`/`firstLine`); an attribute left out comes from the list level. With no hanging indent, the number's tab goes to the next tab stop, so a stop is written at the PDF's text start.
+- List markers are split from their span in `build_spans` (layout-neutral). Numbered items need a neighbour in sequence in the same column (initials like "R. Okafor" look like markers). PyMuPDF's built-in `helv` writes "•" as U+00B7.
+- Header/footer parts are shared between pages when they match with field results blanked, paint order ranked, and numbers in tags within 0.05 pt (`engine._same_part`): the same header shape lands a few EMU apart on each page, so exact or grid-rounded keys don't match. A section without a header gets an empty part, or it would inherit the previous one.
 - Measuring: PDF page i is compared with the first Word page of section i (`measure.align_pages`), so an overflowing section does not shift the later pages.
 
 ## Possible next steps

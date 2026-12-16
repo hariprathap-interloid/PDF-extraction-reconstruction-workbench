@@ -2,7 +2,7 @@
 
 The workbench can build an editable Word document from the extraction of a PDF. The result is a normal flowing document: paragraphs rewrap when you edit them, and content moves down when something above it grows. It is laid out so that Word places the text where the PDF had it. The original PDF is never read; only the extraction directory is used.
 
-Status: **milestone M3**: text as flowing paragraphs with embedded TrueType fonts (M1), columns, tables (M2), and images, shapes and rotated text (M3). See `DOCX_EXPORT_PLAN.md` for the full plan.
+Status: **milestone M4**: text as flowing paragraphs with embedded TrueType fonts (M1), columns, tables (M2), images, shapes and rotated text (M3), and headers, footers and lists (M4). See `DOCX_EXPORT_PLAN.md` for the full plan.
 
 ## How it works
 
@@ -52,7 +52,17 @@ Status: **milestone M3**: text as flowing paragraphs with embedded TrueType font
     - A first version pictured each leftover's own area. On Chrome that made whole-page pictures: unbounded shadings, merged with everything they overlapped, duplicated every shape and table below them. It was replaced before the m3 snapshot.
   - **Objects on shaded cells.** Word paints table cell shading over objects behind the text. So when an object (a pill, a checkbox) sits inside a shaded cell, that cell's fill is written as a rectangle shape just below the object instead of `w:shd`. The cell keeps its text and borders.
   - Shadows that Chrome paints as a faint fill through a soft mask (the mask image has the same box) are not written as shapes. Their visible part comes out in the fallback pictures, except the outer edge, which is fainter than the threshold.
-- **Package** (`backend/app/docx/ooxml/`): `document.xml`, `styles.xml`, `settings.xml`, `fontTable.xml`, relationships and content types, written with lxml + zipfile in WordprocessingML schema order.
+- **Headers and footers** (`backend/app/docx/running.py`). Text that repeats at the same place on most pages becomes the section's Word header or footer, so it repeats on the pages Word adds when a section overflows.
+  - Found from text alone: the same text (digits ignored) and size on the same baseline (within 1 pt; footers measured from the page bottom) on at least half the pages (and at least 2), in the top or bottom 12% of the page. On each page, everything on those lines belongs to the band, so per-page text next to the page number (a chapter name) goes with it.
+  - A band moves to the header/footer only where it is clear of the body: a gap of at least 4 pt to the body text and tables, no body object or fallback picture over its text (Word draws the whole header/footer layer below the body's objects, measured), and a header that ends above the body's top margin. Otherwise it stays in the body, and the report says why.
+  - Shapes and pictures inside the band's zone (up to halfway to the body) go into the header/footer with it.
+  - Page numbers become fields: digits that change from page to page and equal the page number become `PAGE` (with the PDF's zero padding, `PAGE \# "00"`); a constant equal to the page count, in a span with a page number, becomes `NUMPAGES`. Word updates them, so a page Word adds is numbered too.
+  - Pages whose header or footer differs only in the page number share one part, so editing it once changes every page that uses it. Positions may differ by up to 0.05 pt, because the same shape lands a few EMU apart on different pages. Chrome: 14 of its 15 headers share one part; its footers differ per chapter. A page without a header gets an empty one (a Word section would otherwise inherit the previous section's).
+- **Lists.** A line that starts with a marker (a bullet character, `1.`, `a)`, `(iv)`, ...) followed by text becomes a Word list item (`numbering.xml`). Word draws the marker, so inserting an item renumbers the rest.
+  - The marker is split from its text without moving anything. The paragraph's indents place the marker where the PDF has it. The text starts at the hanging indent; when the item's lines wrap back under the marker, it starts at a tab stop instead.
+  - A numbered item continues the most recent list of the same look whose last number is one less, so a list that goes on after a page break stays one list; otherwise a new list starts at the item's own number.
+  - Initials and inline notes look like markers too ("R. Okafor", "(a) Year-to-date"). So a numbered or lettered item needs a neighbour in the same column with the previous or next number, and dashes, middle dots and unmapped glyphs need a second item of the same look. Anything else stays literal text.
+- **Package** (`backend/app/docx/ooxml/`): `document.xml`, header and footer parts, `numbering.xml`, `styles.xml`, `settings.xml`, `fontTable.xml`, relationships and content types, written with lxml + zipfile in WordprocessingML schema order.
 
 ## Measuring it
 
@@ -62,29 +72,35 @@ The **Measure** step (`POST /api/pdf/{id}/docx/compare`) has Microsoft Word open
 - **Overflow**: Word pages in total, and how many sections ran onto extra pages.
 - **Text placement**: for every extracted horizontal text span, how far Word placed its first glyph from where the PDF had it.
 
-## Measured results (M3: images, shapes, rotated text)
+## Measured results (M4: headers, footers, lists)
 
 Each PDF page is compared with the first Word page of its section. A section that runs onto extra Word pages is reported as overflow, so a single overflow does not misalign every later page.
 
 | Document | Text within 1 pt | Sections overflowing | Mean SSIM (min) |
 |---|---|---|---|
 | Generated test document (2 pp) | 100% (35/35; max offset 0.13 pt x, 0.24 pt y) | 0 of 2 | 0.922 (0.884) |
-| IRS W-9 (6 pp, CFF fonts substituted) | 94% (510/510 spans found) | 0 of 6 | 0.812 (0.749) |
+| IRS W-9 (6 pp, CFF fonts substituted) | 94.5% (510/510 spans found) | 0 of 6 | 0.822 (0.751) |
 | Chrome report (16 pp, Type3 fonts substituted) | 95% (1681/1703 spans found) | 0 of 16 | 0.923 (0.800) |
 | Skia "Equipment Inspection Report" (1 p: header bar, logo, rounded callout, tables) | 100% (48/48) | 0 of 1 | 0.975 |
 | ReportLab "Site Inspection Report" (3 pp: header bars, logo and photos with soft masks, checkboxes, rotated text) | 100% (86/86) | 0 of 3 | 0.985 (0.976) |
 
 How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 
-| Document | M1 | Column detection | M2 tables | M3 floating objects |
-|---|---|---|---|---|
-| W-9 text within 1 pt | 12% (5 of 6 sections overflowing) | 92% (none) | 94% | 94% |
-| Chrome text within 1 pt | 70% (2 of 16 overflowing) | 88% (none) | 95% | 95% |
-| Test document SSIM | 0.873 | 0.868 | 0.886 | 0.922 |
-| W-9 SSIM | 0.458 | 0.775 | 0.803 | 0.812 |
-| Chrome SSIM | 0.828 | 0.854 | 0.883 | 0.923 |
-| Skia report SSIM | | | 0.906 | 0.975 |
-| ReportLab report SSIM | | | 0.895 | 0.985 |
+| Document | M1 | Column detection | M2 tables | M3 floating objects | M4 headers, footers, lists |
+|---|---|---|---|---|---|
+| W-9 text within 1 pt | 12% (5 of 6 sections overflowing) | 92% (none) | 94% | 94.1% | 94.5% |
+| Chrome text within 1 pt | 70% (2 of 16 overflowing) | 88% (none) | 95% | 94.5% | 94.7% |
+| Test document SSIM | 0.873 | 0.868 | 0.886 | 0.922 | 0.922 |
+| W-9 SSIM | 0.458 | 0.775 | 0.803 | 0.812 | 0.822 |
+| Chrome SSIM | 0.828 | 0.854 | 0.883 | 0.923 | 0.923 |
+| Skia report SSIM | | | 0.906 | 0.975 | 0.975 |
+| ReportLab report SSIM | | | 0.895 | 0.985 | 0.985 |
+
+- **M4:**
+  - Chrome: header and footer on 15 of 16 pages (the cover has none), with `PAGE 02 / 16` as `PAGE \# "00"` and `NUMPAGES` fields. ReportLab report: the "Page N of 3" footer on all pages. Its repeated subtitle stays in the body, because it sits right under each page's title. W-9: the "Form W-9 (Rev. 3-2024)" header with the page number on pages 2 to 6.
+  - W-9: 36 bulleted and 39 numbered items in 7 lists. Page 2 SSIM 0.757 → 0.795, from list text that now starts where the PDF has it.
+  - Nothing else moved: the remaining SSIM changes are sub-pixel (a one-pixel shift of a footer page number, anti-aliased edges).
+  - The test document's footer stays in the body on its rotated page 2: a body object lies over it there.
 
 - **M3:**
   - Every page of every document went up from M2, except page 2 of the test document (0.919 → 0.884). That page is stored landscape with `/Rotate 90`. The comparison renders the original as displayed (rotated), while Word lays the section out unrotated (a reported limitation). M2 had only text there; the graphics M3 adds are placed correctly in unrotated space, so they differ more from the rotated render. The picture's orientation was checked corner by corner.
@@ -109,6 +125,10 @@ How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 - **W-9.** The form grid is a Word table with merged cells (fields, the Part I/II bars, the SSN boxes). Known gaps:
   - The EIN digit boxes are only partly framed.
   - Checkboxes, the rotated side text and the "Form W-9" header cell (large font, about 4 pt low inside its cell) are not right yet.
+- **Headers, footers and lists** (tests on a synthetic 3-page document):
+  - Word places every span, header and footer text included, where the PDF has it, and numbers the pages "Page N of 3" (`test_word_renders_running_text_and_lists_in_place`).
+  - Pressing Enter after a numbered item and typing a new one renumbers the items after it, including those continued on the next page (`test_word_list_item_inserted_renumbers`).
+  - Typing enough text to push a section onto a new page repeats the header and footer there, with the page numbers updated (`test_word_overflow_repeats_header_and_footer`).
 - **Floating objects** (tests on a synthetic page with a header bar, rounded card, soft-masked photo, rotated note and a pill in a shaded cell):
   - In Word's render, the bar, card, pill and photo are within 1 to 1.5 pt of the PDF, and the rotated note within 1 pt (`test_word_renders_floating_objects_in_place`).
   - Typing more words into the paragraph above the card moves the card, the photo and the text below down by the same amount (`test_word_objects_move_with_their_paragraph`).
@@ -120,6 +140,8 @@ How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 
 - Shadings, unresolved images, soft-masked fills, rotated images and partly clipped curves are not written as Word objects (counted per reason). What they add to the page is in fallback pictures, which are not editable and do not grow with a table around them. The faintest differences (under 12/255, such as the outer edge of soft shadows) are left out.
 - Pages with `/Rotate` are laid out unrotated, because Word pages cannot be rotated.
+- Running header/footer text that is not clear of the body stays in the body, per page and with the reason. It does not repeat on pages Word adds.
+- Lists are single-level: an indented sub-list becomes a separate list with its own indent. A line that starts with a marker-like token always starts a new paragraph, even when it is then kept as text.
 - Text whose lines still overlap after column detection is placed below each other and counted (`overlapping-paragraphs`).
 - CFF and Type3 fonts are substituted (M5).
 - Embedded fonts are the PDF's subsets: newly typed characters the PDF did not use fall back to another font unless the full font is installed.

@@ -8,7 +8,9 @@ original PDF is never opened. Layout decisions are inferred from geometry
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 import time
 from pathlib import Path
 
@@ -18,12 +20,73 @@ from .fonts import FontSet, obfuscate
 from .fallback import Rasterizer
 from .layout import build_model
 from .model import Picture, TextBox, iter_paragraphs
-from .ooxml.document import write_document
-from .ooxml.ns import CT_FONT_TABLE, CT_MAIN, CT_ODTTF, CT_SETTINGS, CT_STYLES, REL_FONT, REL_FONT_TABLE, REL_IMAGE, REL_SETTINGS, REL_STYLES
+from .ooxml.document import start_ids, write_document, write_numbering, write_part
+from .ooxml.drawing import Ids
+from .ooxml.ns import (
+    CT_FONT_TABLE,
+    CT_FOOTER,
+    CT_HEADER,
+    CT_MAIN,
+    CT_NUMBERING,
+    CT_ODTTF,
+    CT_SETTINGS,
+    CT_STYLES,
+    REL_FONT,
+    REL_FONT_TABLE,
+    REL_FOOTER,
+    REL_HEADER,
+    REL_IMAGE,
+    REL_NUMBERING,
+    REL_SETTINGS,
+    REL_STYLES,
+)
 from .ooxml.package import Package, Rels
 from .ooxml.parts import EmbeddedFace, FontEntry, write_font_table, write_settings, write_styles
 
 MEDIA_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
+
+
+def _part_key(blocks, kind: str, model) -> bytes:
+    """The part as written with every field result blanked and paint order as a
+    rank within the part: two pages' parts are the same part when their keys
+    match (``_same_part``)."""
+    blocks = copy.deepcopy(blocks)
+    objs = []
+    for p in iter_paragraphs(blocks):
+        for r in p.runs:
+            if r.field:
+                r.text = ""
+        objs += [a.obj for a in p.floats]
+    for i, o in enumerate(sorted(objs, key=lambda o: o.seq)):
+        o.seq = i
+    ids = Ids()
+    start_ids(ids)
+    return write_part(blocks, kind, model)
+
+
+_TAG = re.compile(rb"(<[^>]*>)")
+_NUM = re.compile(rb"(-?\d+)")
+
+
+def _same_part(a: bytes, b: bytes) -> bool:
+    """Text equal; numbers inside tags (positions and sizes) equal within 0.05 pt:
+    pages place the same header shape a few EMU apart."""
+    ta, tb = _TAG.split(a), _TAG.split(b)
+    if len(ta) != len(tb):
+        return False
+    for x, y in zip(ta, tb):
+        if x == y:
+            continue
+        if not x.startswith(b"<"):
+            return False
+        nx, ny = _NUM.split(x), _NUM.split(y)
+        if len(nx) != len(ny) or nx[0::2] != ny[0::2]:
+            return False
+        # 0.05 pt: DrawingML counts in EMU (12700 per point), WordprocessingML in twips (20)
+        tol = 635 if x.startswith((b"<a:", b"<wp:")) else 1
+        if any(abs(int(u) - int(v)) > tol for u, v in zip(nx[1::2], ny[1::2])):
+            return False
+    return True
 
 
 def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", title: str | None = None) -> DocxReport:
@@ -46,7 +109,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     # fonts: embedded faces grouped by family, plus entries for substitutes in use
     font_rels = Rels()
     entries: dict[str, FontEntry] = {}
-    paras = [p for s in model.sections for p in iter_paragraphs(s.blocks)]
+    paras = [p for s in model.sections for blocks in (s.blocks, s.header or [], s.footer or []) for p in iter_paragraphs(blocks)]
     paras += [q for p in paras for a in p.floats if isinstance(a.obj, TextBox) for q in a.obj.paragraphs]
     used_families = {run.family for p in paras for run in p.runs} | {model.default_family}
     font_reports: list[DocxFont] = []
@@ -80,21 +143,57 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
             )
         )
 
-    # pictures: one media part per distinct image, shared by every use
-    media: dict[str, str] = {}
-    for s in model.sections:
-        for p in iter_paragraphs(s.blocks):
+    # pictures: one media part per distinct image, shared by every use; relationship
+    # ids are per part (document, each header/footer)
+    media: set[str] = set()
+
+    def attach_media(blocks, rels: Rels, prefix: str) -> None:
+        seen: dict[str, str] = {}
+        for p in iter_paragraphs(blocks):
             for a in p.floats:
                 o = a.obj
                 if isinstance(o, Picture):
                     if o.name not in media:
                         pkg.add_default(o.name.rsplit(".", 1)[-1], MEDIA_TYPES[o.ext])
                         pkg.add_part(f"word/media/{o.name}", o.data)
-                        media[o.name] = doc_rels.add(REL_IMAGE, f"media/{o.name}")
-                    o.rel_id = media[o.name]
+                        media.add(o.name)
+                    if o.name not in seen:
+                        seen[o.name] = rels.add(REL_IMAGE, f"{prefix}media/{o.name}")
+                    o.rel_id = seen[o.name]
+
+    ids = Ids()
+    start_ids(ids)
+    # running headers and footers: identical parts are shared; when any section has
+    # one, the others reference an empty part (a section would inherit the previous one)
+    for kind, attr, rel_type, ct in (("hdr", "header", REL_HEADER, CT_HEADER), ("ftr", "footer", REL_FOOTER, CT_FOOTER)):
+        if not any(getattr(s, attr) for s in model.sections):
+            continue
+        parts: list[tuple[bytes, str]] = []  # (key, relationship id)
+        for s in model.sections:
+            blocks = getattr(s, attr) or []
+            part_rels = Rels()
+            attach_media(blocks, part_rels, "")
+            # pages that differ only in the page number (a field's cached result) share a part
+            key = _part_key(blocks, kind, model) + part_rels.to_xml()
+            rid = next((r for k, r in parts if _same_part(k, key)), None)
+            if rid is None:
+                start_ids(ids)
+                name = f"{attr}{len(parts) + 1}.xml"
+                pkg.add_part(f"word/{name}", write_part(blocks, kind, model), ct)
+                if part_rels.items:
+                    pkg.add_part(f"word/_rels/{name}.rels", part_rels.to_xml())
+                rid = doc_rels.add(rel_type, name)
+                parts.append((key, rid))
+            setattr(s, f"{attr}_rid", rid)
+        stats[f"{attr}-parts"] = len(parts)
+    if model.lists:
+        pkg.add_part("word/numbering.xml", write_numbering(model), CT_NUMBERING)
+        doc_rels.add(REL_NUMBERING, "numbering.xml")
+    for s in model.sections:
+        attach_media(s.blocks, doc_rels, "")
     stats["media-parts"] = len(media)
 
-    pkg.add_part("word/document.xml", write_document(model), CT_MAIN)
+    pkg.add_part("word/document.xml", write_document(model, ids), CT_MAIN)
     pkg.add_part("word/styles.xml", write_styles(model), CT_STYLES)
     doc_rels.add(REL_STYLES, "styles.xml")
     pkg.add_part("word/settings.xml", write_settings(), CT_SETTINGS)
@@ -110,7 +209,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         Limitation(
             scope="document",
             category="scope",
-            message="DOCX engine: text as flowing paragraphs; side-by-side columns/blocks as borderless layout tables; tables detected from ruling lines and cell fills as Word tables (borders, shading, merged cells; columns from the text where only row rules are drawn). Other vector paths as shapes, images as pictures and rotated text as text boxes, each floating behind the text and anchored to its paragraph; what Word cannot draw natively (shadings, unresolved images, soft-masked fills) as transparent pictures of only the pixels the written content misses. Lists, headers/footers come in later milestones.",
+            message="DOCX engine: text as flowing paragraphs; side-by-side columns/blocks as borderless layout tables; tables detected from ruling lines and cell fills as Word tables (borders, shading, merged cells; columns from the text where only row rules are drawn). Other vector paths as shapes, images as pictures and rotated text as text boxes, each floating behind the text and anchored to its paragraph; what Word cannot draw natively (shadings, unresolved images, soft-masked fills) as transparent pictures of only the pixels the written content misses. Text repeated at the top or bottom of most pages as Word headers/footers (page numbers as PAGE/NUMPAGES fields); list items (a marker before indented text, numbered items with a neighbour in sequence) as Word lists. Equations come in a later milestone.",
         )
     )
     counts = {k: v for k, v in sorted(stats.items())}

@@ -19,12 +19,13 @@ import math
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..schemas import Limitation
 from .fonts import FontPlan, FontSet, _system_metrics
-from .model import Block, Cell, DocModel, Paragraph, Run, Section, Table, TabStop, TextBox
+from .model import Block, Cell, DocModel, ListDef, Paragraph, Run, Section, Table, TabStop, TextBox, iter_paragraphs
 from .regions import FlowItem, segment
+from .running import covers, find_running, inside, page_bands, separated
 from .tables import GridTable, find_tables
 
 SLACK = 1.5  # points of extra width given to a single-line / centred paragraph (rounding headroom)
@@ -61,6 +62,8 @@ class Span:
     first_word: float  # width of the first word (PDF points)
     seq: int
     x1_trim: float = 0.0  # right edge without trailing spaces
+    fields: list = field(default_factory=list)  # (start, end, instruction): characters that are a field's result
+    marker: str | None = None  # a list marker split off the start of a fragment ("1.", "•")
 
     @property
     def family(self) -> str:
@@ -166,10 +169,28 @@ def split_glyphs(glyphs: list, size: float) -> list[list]:
     return parts
 
 
+# a list marker at the start of a fragment, followed by spaces and text
+MARKER = re.compile(r"^([\u2022\u00b7\u25cf\u25aa\u25a0\u25e6\u2023\u2043\u2013\u2212\-\*\ufffd]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxlc]{2,5})[.)])( +)(?=\S)")
+
+
 def build_spans(e: dict, plan: FontPlan | None) -> list[Span]:
     size = float(e["properties"]["font_size"]["value"])
     parts = split_glyphs(e["properties"]["glyphs"]["value"], size)
-    return [build_span(e, plan, g, f"{e['id']}" if len(parts) == 1 else f"{e['id']}#{i}") for i, g in enumerate(parts)]
+    out = []
+    for i, g in enumerate(parts):
+        sid = f"{e['id']}" if len(parts) == 1 else f"{e['id']}#{i}"
+        m = MARKER.match("".join(chr(x[0]) if x[0] > 0 else "\ufffd" for x in g))
+        if m:
+            # the marker and its spaces as their own fragment: both keep their glyph
+            # positions, so the line is unchanged; whether it is a list item is
+            # decided per line (layout_flow)
+            k = m.end()
+            mk = build_span(e, plan, g[:k], sid)
+            mk.marker = m.group(1)
+            out += [mk, build_span(e, plan, g[k:], sid)]
+        else:
+            out.append(build_span(e, plan, g, sid))
+    return out
 
 
 def build_span(e: dict, plan: FontPlan | None, glyphs: list, sid: str) -> Span:
@@ -299,8 +320,19 @@ def _mode_for(first: Line, nxt: Line) -> str | None:
     return None
 
 
+def _item_start(ln: Line) -> int:
+    """Pieces taken by a list marker at the start of the line (0: not a list item)."""
+    pcs = ln.pieces
+    if not pcs or pcs[0].kind != "span" or not pcs[0].span.marker:
+        return 0
+    k = 2 if len(pcs) > 2 and pcs[1].kind == "space" else 1
+    return k if k < len(pcs) and pcs[k].kind == "span" else 0
+
+
 def _can_join(p: Para, ln: Line) -> bool:
     last = p.lines[-1]
+    if _item_start(ln):
+        return False  # a list item starts a paragraph
     if last.has_tab or ln.has_tab:
         return False
     if abs(ln.size - last.size) > 0.5 or ln.family != last.family:
@@ -314,7 +346,7 @@ def _can_join(p: Para, ln: Line) -> bool:
             return False
     first = p.lines[0]
     if len(p.lines) == 1:
-        mode = _mode_for(first, ln)
+        mode = "left" if _item_start(first) and abs(first.x0 - ln.x0) <= 4 * first.size else _mode_for(first, ln)
         if mode is None:
             return False
     else:
@@ -422,11 +454,29 @@ def _span_runs(s: Span, base_line: float, split_spaces: bool) -> list[Run]:
     return runs
 
 
+def _with_fields(s: Span, runs: list[Run]) -> list[Run]:
+    """Split the runs of a span at its field ranges (spacing kept per piece)."""
+    if not s.fields:
+        return runs
+    cuts = sorted({c for a, b, _ in s.fields for c in (a, b)})
+    out: list[Run] = []
+    pos = 0
+    for r in runs:
+        start, end = pos, pos + len(r.text)
+        pos = end
+        edges = [start] + [c for c in cuts if start < c < end] + [end]
+        for a, b in zip(edges, edges[1:]):
+            piece = Run(**{**r.__dict__, "text": r.text[a - start : b - start], "source_ids": list(r.source_ids)})
+            piece.field = next((f for fa, fb, f in s.fields if fa <= a and b <= fb), None)
+            out.append(piece)
+    return out
+
+
 def _line_runs(ln: Line, split_spaces: bool) -> list[Run]:
     runs: list[Run] = []
     for pc in ln.pieces:
         if pc.kind == "span":
-            runs += _span_runs(pc.span, ln.baseline, split_spaces)
+            runs += _with_fields(pc.span, _span_runs(pc.span, ln.baseline, split_spaces))
         elif pc.kind == "tab":
             runs.append(_run(pc.ref, "\t", 0.0, ln.baseline))
         else:  # gap rendered as a space whose width is fitted to the gap
@@ -511,6 +561,9 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
         cur_y += before + pitch * len(ls)
 
         justify = multi and p.mode == "left" and any(l.ws > 0.3 for l in ls[:-1])
+        item = _item(p)
+        if item is None and _item_start(ls[0]):
+            stats["list-markers-kept-as-text"] += 1
         runs: list[Run] = []
         for i, ln in enumerate(ls):
             if i:
@@ -540,10 +593,157 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
             para.first_line = ls[0].x0 - ref_x
             para.right = min(right - p.wrap_edge(), right - max(l.x1_trim for l in ls)) if multi else 0.0
             para.tabs = [TabStop(pos=pc.tab_pos - left) for l in ls for pc in l.pieces if pc.kind == "tab"]
+        if item is not None:
+            # Word draws the marker at the first-line position and tabs to the next
+            # stop: the hanging indent, or a stop where the PDF's text starts
+            item.literal = (para.runs, para.align, para.left, para.first_line, para.tabs)
+            first = replace(ls[0], pieces=ls[0].pieces[item.skip :])
+            item_runs: list[Run] = []
+            for i, ln in enumerate([first, *ls[1:]]):
+                if i and not item_runs[-1].text.endswith((" ", "-", "\u00ad")):
+                    ref = next(pc.span for pc in ln.pieces if pc.span)
+                    item_runs.append(_run(ref, " ", ref.cs, ln.baseline))
+                item_runs += _line_runs(ln, split_spaces=not justify)
+            para.runs = _merge_runs(item_runs)
+            para.item = item
+            para.align = "both" if justify else "left"
+            para.left = item.left_x - left
+            para.first_line = item.marker_x - item.left_x
+            tabs = para.tabs if multi or p.mode == "left" else []
+            if abs(item.text_x - item.left_x) > 0.25:
+                tabs = [*tabs, TabStop(pos=item.text_x - left)]
+            para.tabs = sorted(tabs, key=lambda t: t.pos)
         stats["paragraphs"] += 1
         stats["runs"] += len(runs)
         out.append(para)
     return out, (start if start is not None else 0.0), (cur_y if cur_y is not None else 0.0)
+
+
+@dataclass
+class Item:
+    """A list item's marker, as found in the PDF."""
+
+    fmt: str  # bullet | decimal | lowerLetter | upperLetter | lowerRoman | upperRoman
+    lvl_text: str  # "%1." / "(%1)" / the bullet character
+    value: int
+    marker_x: float
+    text_x: float
+    span: Span  # the marker fragment (its font is the marker's)
+    skip: int  # line pieces taken by the marker
+    left_x: float = 0.0  # where the continuation lines start (one line: the text)
+    inferred: bool = False  # an unmapped glyph taken as a bullet
+    literal: tuple = ()  # the paragraph as plain text: runs, align, left, first_line, tabs
+
+
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+
+
+def _roman(t: str) -> int | None:
+    v = [_ROMAN.get(c) for c in t.lower()]
+    if None in v:
+        return None
+    return sum(-a if a < b else a for a, b in zip(v, v[1:] + [0]))
+
+
+def parse_marker(m: str) -> tuple[str, str, int] | None:
+    """(numFmt, lvlText, value) of a marker, or None."""
+    if len(m) == 1 and not m.isalnum():
+        return ("bullet", "\u2022" if m == "\ufffd" else m, 1)
+    pre = "(" if m.startswith("(") else ""
+    core, post = m[len(pre) : -1], m[-1]
+    if pre and post != ")":
+        return None
+    lvl = f"{pre}%1{post}"
+    if core.isdigit():
+        return None if (len(core) > 1 and core.startswith("0")) else ("decimal", lvl, int(core))
+    if len(core) == 1:
+        return ("lowerLetter" if core.islower() else "upperLetter", lvl, ord(core.lower()) - 96)
+    r = _roman(core)
+    return ("lowerRoman" if core.islower() else "upperRoman", lvl, r) if r else None
+
+
+def _item(p: Para) -> Item | None:
+    """The paragraph as a list item: a marker, then text whose continuation lines
+    start where the first line's text does; the marker must end before the text
+    (Word tabs from the marker to the hanging indent)."""
+    first = p.lines[0]
+    k = _item_start(first)
+    if not k or p.mode != "left":
+        return None
+    mk = first.pieces[0].span
+    parsed = parse_marker(mk.marker)
+    if parsed is None:
+        return None
+    text_x = first.pieces[k].span.x0
+    conts = p.lines[1:]
+    left_x = conts[0].x0 if conts else text_x
+    if any(abs(l.x0 - left_x) > 1.5 for l in conts):
+        return None
+    w = sum((mk.word_adv(c) or 0.6 * mk.size) for c in mk.marker)
+    if mk.x0 + w + 0.5 > text_x:
+        return None
+    fmt, lvl, value = parsed
+    return Item(fmt, lvl, value, mk.x0, text_x, mk, k, left_x, inferred=mk.marker == "\ufffd")
+
+
+def assign_lists(paras, stats: Counter) -> list[ListDef]:
+    """Word lists for the list items, in document order. Bullets of one look share
+    a list; a numbered item continues the most recent list of its look whose last
+    value is one less, otherwise it starts a new list at its own value."""
+    def look_of(it: Item) -> tuple:
+        s = it.span
+        return (it.fmt, it.lvl_text, s.family, _hp(s.size), s.plan.bold if s.plan else False, s.color)
+
+    paras = [p for p in paras if p.item is not None]
+    looks = [look_of(p.item) for p in paras]
+    keep = []
+    for i, (para, look) in enumerate(zip(paras, looks)):
+        it = para.item
+        if it.fmt == "bullet" and it.lvl_text in "\u2022\u25cf\u25aa\u25a0\u25e6\u2023\u2043" and not it.inferred:
+            keep.append(True)
+            continue
+        # a numbered item (or a dash / unmapped bullet) needs a neighbour in its column:
+        # the previous value before it, or the next value after it
+        same = lambda j: looks[j] == look and abs(paras[j].item.marker_x - it.marker_x) <= 1.5
+        if it.fmt == "bullet":
+            keep.append(any(same(j) for j in range(len(paras)) if j != i))
+        else:
+            keep.append(
+                any(same(j) and paras[j].item.value == it.value - 1 for j in range(i))
+                or any(same(j) and paras[j].item.value == it.value + 1 for j in range(i + 1, len(paras)))
+            )
+    defs: list[ListDef] = []
+    last: dict[int, int] = {}  # numId -> last value
+    by_look: dict[tuple, list[ListDef]] = {}
+    for para, look, ok in zip(paras, looks, keep):
+        it = para.item
+        para.item = None
+        if not ok:
+            para.runs, para.align, para.left, para.first_line, para.tabs = it.literal
+            stats["list-markers-kept-as-text"] += 1
+            continue
+        s = it.span
+        bold = look[4]
+        cands = by_look.setdefault(look, [])
+        ld = None
+        if it.fmt == "bullet":
+            ld = cands[0] if cands else None
+        else:
+            ld = next((d for d in reversed(cands) if last[d.num_id] == it.value - 1), None)
+        if ld is None:
+            ld = ListDef(
+                num_id=len(defs) + 1, fmt=it.fmt, lvl_text=it.lvl_text, start=it.value,
+                left=para.left, hanging=-para.first_line, family=s.family, size=_hp(s.size), color=s.color, bold=bold,
+            )
+            defs.append(ld)
+            cands.append(ld)
+        last[ld.num_id] = it.value
+        para.num = ld.num_id
+        stats["list-items-numbered" if it.fmt != "bullet" else "list-items-bulleted"] += 1
+        if it.inferred:
+            stats["list-bullets-inferred"] += 1
+    stats["lists"] = len(defs)
+    return defs
 
 
 def _bw(b) -> float:
@@ -702,14 +902,16 @@ def layout_items(items: list, left: float, right: float, y0: float | None, stats
     return blocks, (start if start is not None else 0.0), (cur if cur is not None else 0.0)
 
 
-def build_section(page: dict, spans: list, stats: Counter) -> Section:
-    """spans: text fragments and detected tables (GridTable) of one page."""
+def build_section(page: dict, spans: list, stats: Counter, frame: list | None = None) -> Section:
+    """spans: text fragments and detected tables (GridTable) of one page.
+    frame: also these spans (running header/footer) set the left/right margins."""
     x0b, y0b, x1b, y1b = page["cropbox"]
     width, height = x1b - x0b, y1b - y0b
     if not spans:
         return Section(page["number"], width, height, 36, 36, 36, 36, [Paragraph(runs=[], line=12, y=36.0)])
-    margin_l = max(0.0, min(s.x0 for s in spans))
-    margin_r = max(0.0, width - max(s.x1 for s in spans) - 2 * SLACK)
+    edge = [*spans, *(frame or [])]
+    margin_l = max(0.0, min(s.x0 for s in edge))
+    margin_r = max(0.0, width - max(s.x1 for s in edge) - 2 * SLACK)
     items = segment(spans, stats)
     blocks, start, end = layout_items(items, margin_l, width - margin_r, None, stats)
     if isinstance(blocks[-1], Table):  # the section properties need a paragraph after it
@@ -764,6 +966,68 @@ def _pv(e: dict, k: str):
     return x.get("value") if isinstance(x, dict) else x
 
 
+KEPT_REASONS = {
+    "touches-body": "it is not separated from the body text by a gap (or the page has no other text)",
+    "covered": "a body object or picture lies over its text (Word draws headers and footers below the body's objects)",
+    "too-tall": "it reaches below the body's top margin",
+}
+
+
+def _running_section(page: dict, running, pi: int, spans: list, tables: list, objs: list, stats: Counter, kept: Counter) -> Section:
+    """The page's section, with its running header/footer bands moved into
+    header/footer blocks where they are clear of the body (see running.py).
+    Objects inside a band's zone go with it; the rest are anchored in the body."""
+    from .floats import anchor
+
+    H = page["cropbox"][3] - page["cropbox"][1]
+    bands = page_bands(running, pi, spans)
+    rejected: dict[str, str] = {}
+    while True:
+        body, rest, parts = spans, objs, {}
+        for b in bands:
+            if b.kind in rejected:
+                continue
+            ids = {id(s) for s in b.spans}
+            remaining = [s for s in body if id(s) not in ids]
+            zone = separated(b, remaining, tables)
+            mine = [o for o in rest if zone is not None and inside(o, zone)]
+            others = [o for o in rest if not (zone is not None and inside(o, zone))]
+            if zone is None or any(covers(o, b) for o in others):
+                rejected[b.kind] = "touches-body" if zone is None else "covered"
+                continue
+            body, rest, parts[b.kind] = remaining, others, (b, mine)
+        st = Counter()
+        section = build_section(page, [*body, *tables], st, frame=spans)
+        right = section.width - section.margin_right
+        fits = True
+        for kind, (b, mine) in parts.items():
+            blocks, start, end = layout_items(segment(b.spans, st), section.margin_left, right, None, st)
+            if kind == "header":
+                # Word pushes the body down below a header that reaches past the top margin
+                if end > section.margin_top + 0.5:
+                    rejected[kind] = "too-tall"
+                    fits = False
+                    break
+                section.header, section.header_dist = blocks, max(0.0, start)
+            else:
+                section.margin_bottom = max(0.0, min(section.margin_bottom, H - start))
+                section.footer, section.footer_dist = blocks, max(0.0, H - end)
+        if fits:
+            break
+    stats.update(st)
+    for kind in ("header", "footer"):
+        if kind in parts:
+            b, mine = parts[kind]
+            anchor(section, mine, getattr(section, kind))
+            stats[f"{kind}-pages"] += 1
+            stats[f"{kind}-objects"] += len(mine)
+        elif kind in rejected:
+            stats[f"{kind}-kept-in-body"] += 1
+            kept[(kind, rejected[kind])] += 1
+    anchor(section, rest)
+    return section
+
+
 def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[DocModel, Counter, Counter, list[Limitation]]:
     """read: asset reader of the extraction dir (images); raster: fallback.Rasterizer
     for areas Word cannot draw natively. None leaves them out (reported)."""
@@ -784,12 +1048,15 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[Doc
     sections: list[Section] = []
     size_votes: Counter = Counter()
     family_votes: Counter = Counter()
+    collected = []
+    kept_bands: Counter = Counter()  # (header|footer, reason) -> pages
     for page in data["pages"]:
         pno = page["number"]
         spans: list[Span] = []
         paths: list[dict] = []
         others: list[dict] = []
         boxes: list[TextBox] = []
+        collected.append((spans, paths, others, boxes))
         for e in by_page.get(pno, []):
             if e["type"] != "text":
                 if e["type"] == "path":
@@ -825,6 +1092,11 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[Doc
                 size_votes[_hp(s.size)] += len(s.text)
                 family_votes[s.family] += len(s.text)
                 spans.append(s)
+    heights = [p["cropbox"][3] - p["cropbox"][1] for p in data["pages"]]
+    running = find_running([c[0] for c in collected], heights, stats)
+    for pi, page in enumerate(data["pages"]):
+        pno = page["number"]
+        spans, paths, others, boxes = collected[pi]
         if page.get("rotation"):
             limitations.append(
                 Limitation(
@@ -891,11 +1163,19 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[Doc
         for i, tb in enumerate(boxes):  # rotated text stays above pictures
             tb.seq = max((o.seq for o in floats), default=0) + 1 + i
         floats += release_cell_fills(tables, floats, stats)
-        section = build_section(page, [*spans, *tables], stats)
         floats += boxes
-        anchor(section, floats)
+        section = _running_section(page, running, pi, spans, tables, floats, stats, kept_bands)
         stats["floating-objects"] += len(floats)
         sections.append(section)
+    for (kind, reason), n in sorted(kept_bands.items()):
+        limitations.append(
+            Limitation(
+                scope="document",
+                category="header-footer",
+                message=f"Running {kind} text repeated across pages stays in the page body on {n} page(s): {KEPT_REASONS[reason]}. "
+                f"It does not repeat on pages Word adds when a section overflows.",
+            )
+        )
     for (kind, reason), n in sorted(Counter((o.kind, o.reason) for o in omitted).items()):
         skipped[kind] += n
         why = f" (rendering failed: {raster.error})" if raster is not None and raster.error else ""
@@ -944,4 +1224,23 @@ def build_model(data: dict, fonts: FontSet, read=None, raster=None) -> tuple[Doc
         default_family=family_votes.most_common(1)[0][0] if family_votes else "Arial",
         default_size=size_votes.most_common(1)[0][0] if size_votes else 10.0,
     )
+
+    def all_paragraphs():
+        for s in sections:
+            for blocks in (s.header or [], s.blocks, s.footer or []):
+                for p in iter_paragraphs(blocks):
+                    yield p
+                    for a in p.floats:
+                        if isinstance(a.obj, TextBox):
+                            yield from a.obj.paragraphs
+
+    model.lists = assign_lists(all_paragraphs(), stats)
+    if stats["list-bullets-inferred"]:
+        limitations.append(
+            Limitation(
+                scope="document",
+                category="text",
+                message=f"{stats['list-bullets-inferred']} list marker(s) are glyphs without a Unicode mapping; written as Word bullets (\u2022), inferred from their place before indented text.",
+            )
+        )
     return model, stats, skipped, limitations

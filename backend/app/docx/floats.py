@@ -262,11 +262,11 @@ def image_picture(e: dict, clips: dict, images: ImageCache, stats: Counter) -> P
     )
 
 
-def anchor(section: Section, objs: list) -> None:
-    """Anchor each object to the body paragraph whose top (space before
-    included) is the last at or above the object's top; objects above the
-    first paragraph hang from it with a negative offset."""
-    paras = [b for b in section.blocks if isinstance(b, Paragraph) and b.y is not None]
+def anchor(section: Section, objs: list, blocks: list | None = None) -> None:
+    """Anchor each object to the body paragraph (or, given blocks, a header/footer
+    paragraph) whose top (space before included) is the last at or above the
+    object's top; objects above the first paragraph hang from it with a negative offset."""
+    paras = [b for b in (section.blocks if blocks is None else blocks) if isinstance(b, Paragraph) and b.y is not None]
     if not paras:
         return
     for o in sorted(objs, key=lambda o: o.seq):
