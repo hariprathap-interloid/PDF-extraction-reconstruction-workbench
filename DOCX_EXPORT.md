@@ -2,21 +2,23 @@
 
 The workbench can build an editable Word document from the extraction of a PDF. The result is a normal flowing document: paragraphs rewrap when you edit them, and content moves down when something above it grows. It is laid out so that Word places the text where the PDF had it. The original PDF is never read; only the extraction directory is used.
 
-Status: **milestone M4**: text as flowing paragraphs with embedded TrueType fonts (M1), columns, tables (M2), images, shapes and rotated text (M3), and headers, footers and lists (M4). See `DOCX_EXPORT_PLAN.md` for the full plan.
+Status: **milestone M5**: text as flowing paragraphs with embedded TrueType fonts (M1), columns, tables (M2), images, shapes and rotated text (M3), headers, footers and lists (M4), and CFF and Type3 fonts converted to TrueType (M5). See `DOCX_EXPORT_PLAN.md` for the full plan.
 
 ## How it works
 
-- **Input** (`backend/app/docx/engine.py`): `extraction/extraction.json` and the fonts and images in `extraction/assets/`, read through the same asset reader as the PDF engines; for fallback pictures also `extraction/raw/store/`. Every input is listed in the report.
+- **Input** (`backend/app/docx/engine.py`): `extraction/extraction.json` and the fonts and images in `extraction/assets/`, read through the same asset reader as the PDF engines; for fallback pictures and Type3 glyph procedures also `extraction/raw/store/`. Every input is listed in the report.
 - **Fonts** (`backend/app/docx/fonts.py`)
   - Extracted TrueType programs are repaired and embedded:
     - the Unicode cmap is rebuilt from the extracted glyph data (unicode → glyph id); PDF subsets usually have none;
     - names and style bits are normalised (family, Regular/Bold/Italic);
     - the program is stored obfuscated in `word/fonts/*.odttf` and registered in `fontTable.xml`.
-  - Other fonts are substituted (Helvetica → Arial, Times → Times New Roman, otherwise by serif/monospace flags):
-    - CFF/Type1 programs (TrueType conversion is planned, M5);
-    - Type3 fonts;
-    - fonts not embedded in the PDF.
-  - Run widths are fitted to the PDF with the substitute's own metrics.
+  - **CFF programs are converted to TrueType** (`backend/app/docx/fontconv.py`, M5): each charstring is drawn into a TrueType glyph (cubic curves approximated by quadratics within 1 font unit), in the program's glyph order, with the advances the PDF drew. Then the program is repaired and embedded like a TrueType one.
+  - **Type3 fonts are converted to TrueType** when their glyph procedures only fill paths (`m l c v y re h`, then `f`/`F`/`f*`, after `d0`/`d1`): each procedure is taken through the font matrix into an outline. The procedures are read from `raw/store/`. Type3 subsets of the same face (same descriptor family, weight, italic angle and pitch) are merged into one font as long as their glyphs agree; a subset whose glyphs differ gets a face of its own ("Noto Mono (PDF) 2").
+  - A converted font is named `<family> (PDF)`. Under its own name a font installed on the reader's machine, or an Office cloud font (Word has Noto Sans), would be used instead, with other widths. The name is kept within 31 characters, the longest family name Word can select.
+  - Converted fonts are marked editable (OS/2 `fsType` 8): CFF and Type3 programs carry no licence bits, and the PDF embedded them.
+  - Fonts whose family is installed (Type3 Arial in the Chrome report) use the installed font.
+  - Other fonts are substituted (Helvetica → Arial, Times → Times New Roman, otherwise by serif/monospace flags): CID-keyed CFF and Type1 programs (no sample to verify against), Type3 procedures that do more than fill paths (strokes, transforms, images), and fonts not embedded in the PDF. The report says why for each.
+  - Run widths are fitted to the PDF with the metrics of the font Word will use.
   - Type3 fonts that the extractor could not link to a text span (name `Type3 (N 0 R)`) are matched to their font by object number.
 - **Layout** (`backend/app/docx/layout.py`), all inferred from geometry:
   - Text spans are split into per-line fragments by glyph origin, because one span can continue across lines or columns.
@@ -36,7 +38,8 @@ Status: **milestone M4**: text as flowing paragraphs with embedded TrueType font
     - Cell text is laid out like any other area. Word draws a row's top border on top of the row height and starts cell content inside the top and left borders, so heights and indents are compensated (measured).
   - Fragments on the same baseline form a line. A gap wider than the font size becomes a tab stop; a smaller gap becomes a space whose width is fitted to the gap.
   - Lines join into one paragraph only if the PDF broke them because of width, i.e. the next line's first word would not have fitted. Word then rewraps the paragraph at the same right edge, so the line breaks come out the same.
-  - Vertical position: exact line pitch (baseline to baseline) plus space before.
+  - Smaller text next to a line, with its baseline within half an em (footnote marks, superscripts, subscripts), joins that line and is raised or lowered (`w:position`).
+  - Vertical position: exact line pitch (baseline to baseline) plus space before. Word puts the baseline of an exact-height line at 0.8 of its height for any font (measured). Line height and space before are whole twips, so the layout continues from the rounded values.
   - Horizontal position: section margins, indents and tab stops.
   - Character and word spacing are carried by `w:spacing` on runs. Character spacing is fitted so the run's total width in Word equals the PDF's. That width decides where Word wraps. Because `w:spacing` is in whole twips, the rounding error is carried from one ~12-character run to the next instead of adding up along the line.
   - Each PDF page becomes one Word section with the same page size.
@@ -72,30 +75,35 @@ The **Measure** step (`POST /api/pdf/{id}/docx/compare`) has Microsoft Word open
 - **Overflow**: Word pages in total, and how many sections ran onto extra pages.
 - **Text placement**: for every extracted horizontal text span, how far Word placed its first glyph from where the PDF had it.
 
-## Measured results (M4: headers, footers, lists)
+## Measured results (M5: converted fonts)
 
 Each PDF page is compared with the first Word page of its section. A section that runs onto extra Word pages is reported as overflow, so a single overflow does not misalign every later page.
 
 | Document | Text within 1 pt | Sections overflowing | Mean SSIM (min) |
 |---|---|---|---|
-| Generated test document (2 pp) | 100% (35/35; max offset 0.13 pt x, 0.24 pt y) | 0 of 2 | 0.922 (0.884) |
-| IRS W-9 (6 pp, CFF fonts substituted) | 94.5% (510/510 spans found) | 0 of 6 | 0.822 (0.751) |
-| Chrome report (16 pp, Type3 fonts substituted) | 95% (1681/1703 spans found) | 0 of 16 | 0.923 (0.800) |
-| Skia "Equipment Inspection Report" (1 p: header bar, logo, rounded callout, tables) | 100% (48/48) | 0 of 1 | 0.975 |
-| ReportLab "Site Inspection Report" (3 pp: header bars, logo and photos with soft masks, checkboxes, rotated text) | 100% (86/86) | 0 of 3 | 0.985 (0.976) |
+| Generated test document (2 pp) | 100% (35/35) | 0 of 2 | 0.928 (0.884) |
+| IRS W-9 (6 pp, CFF fonts converted) | 98.4% (510/510 spans found) | 0 of 6 | 0.939 (0.901) |
+| Chrome report (16 pp, Type3 fonts converted) | 95.9% (1684/1703 spans found) | 0 of 16 | 0.959 (0.835) |
+| Skia "Equipment Inspection Report" (1 p: header bar, logo, rounded callout, tables) | 100% (48/48) | 0 of 1 | 0.984 |
+| ReportLab "Site Inspection Report" (3 pp: header bars, logo and photos with soft masks, checkboxes, rotated text) | 100% (86/86) | 0 of 3 | 0.987 (0.984) |
 
 How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 
-| Document | M1 | Column detection | M2 tables | M3 floating objects | M4 headers, footers, lists |
-|---|---|---|---|---|---|
-| W-9 text within 1 pt | 12% (5 of 6 sections overflowing) | 92% (none) | 94% | 94.1% | 94.5% |
-| Chrome text within 1 pt | 70% (2 of 16 overflowing) | 88% (none) | 95% | 94.5% | 94.7% |
-| Test document SSIM | 0.873 | 0.868 | 0.886 | 0.922 | 0.922 |
-| W-9 SSIM | 0.458 | 0.775 | 0.803 | 0.812 | 0.822 |
-| Chrome SSIM | 0.828 | 0.854 | 0.883 | 0.923 | 0.923 |
-| Skia report SSIM | | | 0.906 | 0.975 | 0.975 |
-| ReportLab report SSIM | | | 0.895 | 0.985 | 0.985 |
+| Document | M1 | Column detection | M2 tables | M3 floating objects | M4 headers, footers, lists | M5 fonts |
+|---|---|---|---|---|---|---|
+| W-9 text within 1 pt | 12% (5 of 6 sections overflowing) | 92% (none) | 94% | 94.1% | 94.5% | 98.4% |
+| Chrome text within 1 pt | 70% (2 of 16 overflowing) | 88% (none) | 95% | 94.5% | 94.7% | 95.9% |
+| Test document SSIM | 0.873 | 0.868 | 0.886 | 0.922 | 0.922 | 0.928 |
+| W-9 SSIM | 0.458 | 0.775 | 0.803 | 0.812 | 0.822 | 0.939 |
+| Chrome SSIM | 0.828 | 0.854 | 0.883 | 0.923 | 0.923 | 0.959 |
+| Skia report SSIM | | | 0.906 | 0.975 | 0.975 | 0.984 |
+| ReportLab report SSIM | | | 0.895 | 0.985 | 0.985 | 0.987 |
 
+- **M5:**
+  - W-9: its 6 CFF fonts (Helvetica Neue LT Std in 4 styles, Helvetica Neue Black Condensed, ITC Franklin Gothic) are converted and embedded; every visible glyph in Word's render comes from them. SSIM went up on every page (0.751-0.916 → 0.901-0.962).
+  - Chrome: 37 Type3 fonts become 5 converted faces (Noto Sans regular, bold and italic; Noto Mono in two faces: in 3 of its 12 subsets every outline is about 1.5% of an em thicker, probably Chrome's synthetic bold of a face whose descriptor still says weight 400) plus installed Arial for the 4 Arial subsets. Every page went up (mean 0.923 → 0.959).
+  - The other documents went up too, from the line-height fixes found while measuring (0.8 baseline rule, whole-twip advance, superscripts on their line, justified wrap edge).
+  - Four reasons Word silently ignored a converted font were found and fixed: OS/2 code page ranges of 0, a family name over 31 characters, a bold face with a regular weight class (Word bolded the regular face instead), and a same-named Office cloud font.
 - **M4:**
   - Chrome: header and footer on 15 of 16 pages (the cover has none), with `PAGE 02 / 16` as `PAGE \# "00"` and `NUMPAGES` fields. ReportLab report: the "Page N of 3" footer on all pages. Its repeated subtitle stays in the body, because it sits right under each page's title. W-9: the "Form W-9 (Rev. 3-2024)" header with the page number on pages 2 to 6.
   - W-9: 36 bulleted and 39 numbered items in 7 lists. Page 2 SSIM 0.757 → 0.795, from list text that now starts where the PDF has it.
@@ -114,8 +122,8 @@ How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 - No page's SSIM went down from column detection to M2. A first M2 version lost 0.027 on Chrome page 2. Its rules were drawn 1.4 pt low: row positions were averaged between a rule and the fill edges next to it, and Word draws a top border below the row edge where the PDF centres the rule on its line. Rows now snap to the drawn rule and are shifted up by half the border width (page 2: 0.906).
 
 - **Text.** On the test document Word places every span where the PDF has it. A synthetic two-column page (`test_docx_columns_become_layout_table`, `test_word_renders_columns_in_place`) checks that each column becomes its own cell, in reading order, and stays on one page.
-- **W-9.** Its two-column pages are now one layout table per band. The remaining offsets are probably mostly from substituted fonts: a line that comes out slightly wider or narrower in Word can move one word to the other line. Each of these cases has not been checked.
-- **Chrome report.** Type3 fonts are substituted (Arial, or Courier New where the font is declared fixed-pitch). The 22 spans not found are all 5.3 pt fine print on page 16: Word renders them, but 56 to 153 pt from where the PDF has them.
+- **W-9.** Its two-column pages are now one layout table per band. 8 of its 510 spans are more than 1 pt off: the two lines under "Form W-9" in its header cell (3.7 pt low; the header cell's large font is a known gap), line 3b on page 1 (1.8 pt right), and 4 single spans on pages 4 to 6 (2.5 to 4 pt). The last 4 have not been examined individually.
+- **Chrome report.** Type3 fonts are converted (M5). The 19 spans not found are all 5.3 pt fine print on page 16: Word renders them, but the nearest match of each is 50 to 150 pt from where the PDF has it. Every other Chrome span more than 1 pt off is on page 16 too.
 - **Tables.** Several things are checked by tests:
   - The test document's table (header fill, striped rows, borders, right-aligned numbers) comes out with every span within 0.24 pt.
   - A synthetic ruled table is written with the right grid, a merged cell, borders and header fill, and Word draws its rules at the PDF's positions (`test_docx_ruled_table_becomes_word_table`, `test_word_renders_ruled_table_in_place`).
@@ -133,7 +141,8 @@ How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
   - In Word's render, the bar, card, pill and photo are within 1 to 1.5 pt of the PDF, and the rotated note within 1 pt (`test_word_renders_floating_objects_in_place`).
   - Typing more words into the paragraph above the card moves the card, the photo and the text below down by the same amount (`test_word_objects_move_with_their_paragraph`).
   - Word's PDF export draws a rotated text box as an image, with the text on top. In the document it is normal editable text.
-- **Remaining SSIM differences** are mostly substituted fonts (Chrome's Type3 web fonts, the W-9's CFF fonts) and the left-out shadows.
+- **Remaining SSIM differences** are mostly fallback-picture edges, the left-out shadows, and the W-9's form details (checkboxes, EIN boxes).
+- **Converted fonts** (tests on a synthetic page with a CFF font, a Type3 font and a Type3 font whose procedures nest a transform): both convertible fonts are embedded with the PDF's advances and outlines, the third is substituted with the reason in the report and its text kept (`test_docx_converts_cff_and_type3_fonts`); Word draws the converted text with the embedded faces, all within 1 pt (`test_word_renders_converted_fonts_in_place`).
 - **Embedding verified.** With unique family names that are not installed anywhere, Word renders the text with the embedded fonts (`___WRD_EMBED_SUB_*`), with 100% of text within 1 pt (`test_word_uses_embedded_fonts`).
 
 ## Limitations (reported in the export report)
@@ -143,8 +152,8 @@ How the numbers moved (milestone snapshots, `backend/scripts/snapshot.py`):
 - Running header/footer text that is not clear of the body stays in the body, per page and with the reason. It does not repeat on pages Word adds.
 - Lists are single-level: an indented sub-list becomes a separate list with its own indent. A line that starts with a marker-like token always starts a new paragraph, even when it is then kept as text.
 - Text whose lines still overlap after column detection is placed below each other and counted (`overlapping-paragraphs`).
-- CFF and Type3 fonts are substituted (M5).
-- Embedded fonts are the PDF's subsets: newly typed characters the PDF did not use fall back to another font unless the full font is installed.
+- CID-keyed CFF and Type1 programs are substituted (not verified on a sample). Type3 fonts whose procedures do more than fill paths are substituted.
+- Embedded fonts are the PDF's subsets: newly typed characters the PDF did not use fall back to another font. A converted font has its own family name (`… (PDF)`), so an installed full font does not take over either: the layout stays exact, at the cost of that fallback.
 
 ## Running it
 

@@ -252,7 +252,7 @@ def build_lines(spans: list[Span], stats: Counter) -> list[Line]:
         g = groups[-1] if groups else None
         if g is not None:
             ref = max(g, key=lambda t: t.size)
-            if abs(s.baseline - ref.baseline) <= BASELINE_TOL * min(s.size, ref.size):
+            if abs(s.baseline - ref.baseline) <= BASELINE_TOL * min(s.size, ref.size) or _script(s, g):
                 # overprinted duplicate (fake bold / shadow): same text drawn again nearby
                 if any(t.text == s.text and abs(t.x0 - s.x0) < 0.25 * s.size for t in g):
                     stats["overprinted-spans-dropped"] += 1
@@ -261,6 +261,20 @@ def build_lines(spans: list[Span], stats: Counter) -> list[Line]:
                 continue
         groups.append([s])
     return [_make_line(sorted(g, key=lambda t: t.x0), stats) for g in groups]
+
+
+SCRIPT_SIZE = 0.85  # a superscript / subscript is at most this size of its line's text
+SCRIPT_SHIFT = 0.5  # ... and its baseline within this many ems of the line's
+
+
+def _script(s: Span, g: list[Span]) -> bool:
+    """s is a superscript or subscript of the line g (or g holds only one of s's):
+    clearly smaller, near the baseline, and beside the line's text, not over it."""
+    big = max([s, *g], key=lambda t: t.size)
+    small = [t for t in (s, *g) if t is not big]
+    if any(t.size > SCRIPT_SIZE * big.size or abs(t.baseline - big.baseline) > SCRIPT_SHIFT * big.size for t in small):
+        return False
+    return all(s.x1_trim <= t.x0 + 0.5 or t.x1_trim <= s.x0 + 0.5 for t in g)
 
 
 def _make_line(g: list[Span], stats: Counter) -> Line:
@@ -504,10 +518,14 @@ CAP_HEIGHT = 0.75  # em: glyph height a shortened line box must keep above the b
 SPACER = 1.0  # height of the empty paragraph Word needs around a table (points)
 
 
-def _baseline_offset(line_pitch: float, ascent: float, descent: float) -> float:
-    """Distance from the top of an exact-height Word line to its baseline.
-    Word keeps the descent at the bottom of the line box (measured)."""
-    return line_pitch - descent
+BASELINE = 0.8  # Word puts the baseline of an exact-height line at 80% of its height
+
+
+def _baseline_offset(line_pitch: float) -> float:
+    """Distance from the top of an exact-height Word line to its baseline: 0.8 x the
+    line height, whatever the font (measured with Arial and Times New Roman at
+    6-28 pt, lines of 1-2 em: within 0.1 pt). It is not the font's descent."""
+    return BASELINE * line_pitch
 
 
 def _spacer(before: float = 0.0) -> Paragraph:
@@ -538,25 +556,30 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
         ls = p.lines
         multi = len(ls) > 1
         pitch = _median([b.baseline - a.baseline for a, b in zip(ls, ls[1:])]) if multi else max(l.ascent + l.descent for l in ls)
-        off = _baseline_offset(pitch, max(l.ascent for l in ls), max(l.descent for l in ls))
+        off = _baseline_offset(pitch)
         top = ls[0].baseline - off
         if cur_y is None:
             start = cur_y = top
         before = top - cur_y
         if before < -0.01 and not multi:
             # a one-line paragraph whose line box (font ascent + descent) reaches into
-            # the block above: shorten the exact line height from the top, so the
-            # baseline stays where it is; the glyphs themselves (cap height) still fit
-            floor = CAP_HEIGHT * ls[0].size + ls[0].descent
-            cut = min(-before, max(0.0, pitch - floor))
-            if cut > 0:
-                pitch -= cut
-                before += cut
+            # the block above: shorten the exact line height so its top moves down
+            # and the baseline stays where it is (the baseline sits at 0.8 x the
+            # height); the glyphs above the baseline (cap height) must still fit
+            floor = CAP_HEIGHT * ls[0].size / BASELINE
+            short = max(floor, pitch + before / BASELINE)
+            if short < pitch - 1e-6:
+                before += BASELINE * (pitch - short)
+                pitch = short
                 stats["line-boxes-shortened"] += 1
         if before < -0.01:
             stats["overlapping-paragraphs"] += 1
             before = 0.0
-        before = max(0.0, before)
+        # Word stores the line height and the space before in whole twips: lay out
+        # with the stored values, so each paragraph's space before absorbs the
+        # rounding of the ones above instead of letting it add up down the page
+        pitch = max(MIN_SPACER, _tw(pitch))
+        before = _tw(max(0.0, ls[0].baseline - _baseline_offset(pitch) - cur_y)) if before > 0 else 0.0
         para_y = cur_y
         cur_y += before + pitch * len(ls)
 
@@ -591,7 +614,12 @@ def layout_flow(spans: list[Span], left: float, right: float, y0: float | None, 
             ref_x = ls[1].x0 if multi else ls[0].x0
             para.left = ref_x - left
             para.first_line = ls[0].x0 - ref_x
-            para.right = min(right - p.wrap_edge(), right - max(l.x1_trim for l in ls)) if multi else 0.0
+            edge = p.wrap_edge()
+            if justify:
+                # justified lines end at the box edge, but stretched: Word measures them with
+                # natural spaces, so a next word that missed by less than the stretch would fit
+                edge = min(edge, max(l.x1_trim for l in ls) + SLACK)
+            para.right = min(right - edge, right - max(l.x1_trim for l in ls)) if multi else 0.0
             para.tabs = [TabStop(pos=pc.tab_pos - left) for l in ls for pc in l.pieces if pc.kind == "tab"]
         if item is not None:
             # Word draws the marker at the first-line position and tabs to the next

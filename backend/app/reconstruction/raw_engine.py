@@ -18,6 +18,7 @@ import io
 import json
 import time
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
 import pikepdf
@@ -31,8 +32,20 @@ def _store_reader(extraction_dir: Path) -> AssetReader:
     return r
 
 
-def reconstruct_raw(extraction_dir: Path, out_path: Path, document_id: str = "") -> ReconstructionReport:
-    t0 = time.perf_counter()
+@dataclass
+class RawAssembly:
+    """The PDF assembled from the raw store, before qpdf normalises (and renumbers) it:
+    stored objects keep their original numbers here."""
+
+    data: bytes
+    used: list[str]
+    limitations: list[Limitation]
+    page_count: int
+    objects: int
+    streams: int
+
+
+def assemble_raw(extraction_dir: Path) -> RawAssembly:
     reader = _store_reader(extraction_dir)
     used: list[str] = []
 
@@ -125,7 +138,13 @@ def reconstruct_raw(extraction_dir: Path, out_path: Path, document_id: str = "")
             lines.append("0000000000 00000 f \n")
     emit("".join(lines).encode())
     emit(f"trailer\n<< /Size {size} /Root {catalog_num} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode())
-    raw_pdf = b"".join(chunks)
+    return RawAssembly(b"".join(chunks), used, limitations, len(page_nums), len(manifest["objects"]), n_streams)
+
+
+def reconstruct_raw(extraction_dir: Path, out_path: Path, document_id: str = "") -> ReconstructionReport:
+    t0 = time.perf_counter()
+    asm = assemble_raw(extraction_dir)
+    raw_pdf, used, limitations = asm.data, asm.used, asm.limitations
 
     # 4. validate + normalise with qpdf
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,12 +164,12 @@ def reconstruct_raw(extraction_dir: Path, out_path: Path, document_id: str = "")
     return ReconstructionReport(
         document_id=document_id,
         engine="raw",
-        page_count=len(page_nums),
+        page_count=asm.page_count,
         output_file=out_path.name,
         size_bytes=out_path.stat().st_size,
         duration_ms=round((time.perf_counter() - t0) * 1000, 1),
         font_strategies={"all fonts": "raw font objects re-used as extracted (incl. Type3)"},
-        elements_written={"pages": len(page_nums), "objects": len(manifest["objects"]), "streams": n_streams},
+        elements_written={"pages": asm.page_count, "objects": asm.objects, "streams": asm.streams},
         elements_skipped={},
         limitations=limitations,
         inputs_used=used,

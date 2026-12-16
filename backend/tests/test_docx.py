@@ -206,8 +206,8 @@ def test_word_uses_embedded_fonts(tmp_path, sample_pdf, monkeypatch):  # noqa: F
     extract_document(sample_pdf, tmp_path / "extraction", "f" * 32)
 
     class Renamed(F.FontSet):
-        def __init__(self, data, read_asset):
-            super().__init__(data, read_asset)
+        def __init__(self, data, read_asset, raw=None):
+            super().__init__(data, read_asset, raw)
             observed: dict[str, dict[int, int]] = {}
             for e in data["elements"]:
                 if e["type"] == "text" and e["resources"]:
@@ -773,3 +773,231 @@ def test_word_overflow_repeats_header_and_footer(running):
 def page_has_header(page) -> bool:
     hit = page.search_for("ACME Survey Report")
     return bool(hit) and hit[0].y1 < 60
+
+
+# ---------------------------------------------------------------- M5: converted fonts
+
+CFF_TEXT = ["Converted CFF text: the quick brown fox", "jumps over the lazy dog, 0123456789."]
+T3_TEXT = ["Type3 glyphs drawn as paths: quick brown", "foxes jump over lazy dogs again."]
+NESTED_TEXT = "Nested"
+T3_UPM = 2048
+
+
+def _glyph_source():
+    path = Path("C:/Windows/Fonts/arial.ttf")
+    if not path.exists():
+        pytest.skip("C:/Windows/Fonts/arial.ttf not available")
+    return TTFont(path)
+
+
+def _cff_program(src, chars: str) -> tuple[bytes, dict[int, float]]:
+    """A name-keyed CFF (as FontFile3 /Type1C holds it) with the glyphs of chars;
+    returns the program and code -> width (1000 units)."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+
+    cmap, gs, hmtx = src.getBestCmap(), src.getGlyphSet(), src["hmtx"]
+    names = [".notdef"] + sorted({cmap[ord(c)] for c in chars})
+    strings = {}
+    for n in names:
+        pen = T2CharStringPen(hmtx[n][0], None)
+        if n != ".notdef":
+            gs[n].draw(pen)
+        strings[n] = pen.getCharString()
+    fb = FontBuilder(2048, isTTF=False)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({ord(c): cmap[ord(c)] for c in chars})
+    fb.setupCFF("M5TestSans", {"FullName": "M5 Test Sans"}, strings, {})
+    fb.setupHorizontalMetrics({n: (hmtx[n][0], 0) for n in names})
+    fb.setupHorizontalHeader(ascent=1854, descent=-434)
+    fb.setupNameTable({"familyName": "M5 Test Sans", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    widths = {ord(c): hmtx[cmap[ord(c)]][0] * 1000 / 2048 for c in chars}
+    return fb.font["CFF "].compile(fb.font), widths
+
+
+def _type3_procs(src, chars: str, nested: bool) -> tuple[dict[int, bytes], dict[int, float]]:
+    """code -> glyph procedure, Chrome style: y-down glyph space (FontMatrix flips it), d1, filled paths."""
+    from fontTools.pens.basePen import BasePen
+
+    class PathPen(BasePen):
+        def __init__(self):
+            super().__init__(None)
+            self.ops = []
+
+        def _moveTo(self, p):
+            self.ops.append(f"{p[0]:g} {-p[1]:g} m")
+
+        def _lineTo(self, p):
+            self.ops.append(f"{p[0]:g} {-p[1]:g} l")
+
+        def _curveToOne(self, a, b, c):
+            self.ops.append(" ".join(f"{q[0]:g} {-q[1]:g}" for q in (a, b, c)) + " c")
+
+        def _closePath(self):
+            self.ops.append("h")
+
+    cmap, gs, hmtx = src.getBestCmap(), src.getGlyphSet(), src["hmtx"]
+    procs, widths = {}, {}
+    for c in set(chars):
+        n = cmap[ord(c)]
+        adv = hmtx[n][0]
+        pen = PathPen()
+        gs[n].draw(pen)
+        body = pen.ops + (["f"] if pen.ops else [])
+        if nested:  # a transform inside the procedure: not converted
+            body = ["q", "1 0 0 1 0 0 cm", *body, "Q"]
+        procs[ord(c)] = (f"{adv} 0 0 -1854 {adv} 434 d1\n" + "\n".join(body)).encode()
+        widths[ord(c)] = adv
+    return procs, widths
+
+
+def _type3_font(pdf, procs: dict[int, bytes], widths: dict[int, float], family: str):
+    codes = sorted(procs)
+    diffs = []
+    for c in codes:
+        diffs += [c, pikepdf.Name(f"/g{c}")]
+    tounicode = "\n".join(f"<{c:02X}> <{c:04X}>" for c in codes)
+    cmap = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /M5 def\n"
+        "1 begincodespacerange <00> <FF> endcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{tounicode}\nendbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    s = 1 / T3_UPM
+    return pdf.make_indirect(pikepdf.Dictionary(
+        Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type3,
+        FontMatrix=[s, 0, 0, -s, 0, 0], FontBBox=[0, -1854, T3_UPM, 434],
+        CharProcs=pikepdf.Dictionary({f"/g{c}": pdf.make_stream(procs[c]) for c in codes}),
+        Encoding=pikepdf.Dictionary(Type=pikepdf.Name.Encoding, Differences=diffs),
+        FirstChar=codes[0], LastChar=codes[-1],
+        Widths=[widths.get(c, 0) for c in range(codes[0], codes[-1] + 1)],
+        ToUnicode=pdf.make_stream(cmap.encode()),
+        FontDescriptor=pdf.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.FontDescriptor, FontName=pikepdf.Name("/" + family.replace(" ", "")),
+            FontFamily=pikepdf.String(family), FontWeight=400, Flags=32, ItalicAngle=0,
+            FontBBox=[0, -434, 2048, 1854], Ascent=905, Descent=-212, CapHeight=716, StemV=80,
+        )),
+        Resources=pikepdf.Dictionary(),
+    ))
+
+
+@pytest.fixture(scope="module")
+def converted(tmp_path_factory):
+    """One page with text in a CFF font (FontFile3 /Type1C), a Type3 font whose
+    glyphs are filled paths, and a Type3 font whose procedures nest a transform
+    (not convertible). Families that are not installed, so they must be converted."""
+    from app.docx.engine import build_docx
+    from app.extraction.engine import extract_document
+
+    src = _glyph_source()
+    tmp = tmp_path_factory.mktemp("conv")
+    pdf = pikepdf.new()
+    cff, cff_w = _cff_program(src, "".join(CFF_TEXT))
+    lo, hi = min(cff_w), max(cff_w)
+    f_cff = pdf.make_indirect(pikepdf.Dictionary(
+        Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name("/ABCDEF+M5TestSans"),
+        FirstChar=lo, LastChar=hi, Widths=[cff_w.get(c, 0) for c in range(lo, hi + 1)],
+        Encoding=pikepdf.Name.WinAnsiEncoding,
+        FontDescriptor=pdf.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.FontDescriptor, FontName=pikepdf.Name("/ABCDEF+M5TestSans"),
+            FontFamily=pikepdf.String("M5 Test Sans"), FontWeight=400, Flags=32, ItalicAngle=0,
+            FontBBox=[-665, -325, 2000, 1006], Ascent=905, Descent=-212, CapHeight=716, StemV=80,
+            FontFile3=pdf.make_stream(cff, Subtype=pikepdf.Name("/Type1C")),
+        )),
+    ))
+    f_t3 = _type3_font(pdf, *_type3_procs(src, "".join(T3_TEXT), False), "M5 Test Glyphs")
+    f_st = _type3_font(pdf, *_type3_procs(src, NESTED_TEXT, True), "M5 Nested Glyphs")
+    lines = [("/C", 12, 72, 720, t) for t in CFF_TEXT[:1]] + [("/C", 12, 72, 704, CFF_TEXT[1])]
+    lines += [("/G", 14, 72, 640, T3_TEXT[0]), ("/G", 14, 72, 622, T3_TEXT[1]), ("/S", 12, 72, 560, NESTED_TEXT)]
+    content = "".join(f"BT {f} {s} Tf {x} {y} Td ({t}) Tj ET\n" for f, s, x, y, t in lines)
+    page = pikepdf.Page(pikepdf.Dictionary(
+        Type=pikepdf.Name.Page, MediaBox=[0, 0, 595, 842],
+        Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(C=f_cff, G=f_t3, S=f_st)),
+        Contents=pdf.make_stream(content.encode()),
+    ))
+    pdf.pages.append(page)
+    pdf.save(tmp / "conv.pdf")
+    extract_document(tmp / "conv.pdf", tmp / "extraction", "e" * 32)
+    rep = build_docx(tmp / "extraction", tmp / "out.docx")
+    return tmp, rep
+
+
+def _embedded_programs(path) -> dict[str, TTFont]:
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        table = etree.fromstring(z.read("word/fontTable.xml"))
+        rels = {r.get("Id"): r.get("Target") for r in etree.fromstring(z.read("word/_rels/fontTable.xml.rels"))}
+        for font in table:
+            for emb in font:
+                if _local(emb).startswith("embed"):
+                    data = bytearray(z.read("word/" + rels[emb.get(f"{{{R}}}id")]))
+                    kb = bytes.fromhex(emb.get(f"{{{W}}}fontKey").strip("{}").replace("-", ""))[::-1]
+                    for i in range(32):
+                        data[i] ^= kb[i % 16]
+                    out[font.get(f"{{{W}}}name")] = TTFont(io.BytesIO(bytes(data)))
+    return out
+
+
+def test_docx_converts_cff_and_type3_fonts(converted):
+    from app.docx.fonts import CONVERTED_CFF, CONVERTED_TYPE3
+
+    tmp, rep = converted
+    by_family = {f.family: f for f in rep.fonts}
+    cff, t3 = by_family["M5 Test Sans (PDF)"], by_family["M5 Test Glyphs (PDF)"]
+    assert cff.strategy == "embedded" and CONVERTED_CFF in cff.notes
+    assert t3.strategy == "embedded" and CONVERTED_TYPE3 in t3.notes
+    # a procedure with other operators is not converted: substituted, the report says why, the text stays
+    nested = [f for f in rep.fonts if any("'q'" in n for n in f.notes)]
+    assert len(nested) == 1 and nested[0].strategy == "substitute"
+    assert NESTED_TEXT in zipfile.ZipFile(tmp / "out.docx").read("word/document.xml").decode("utf-8")
+    assert "raw/store/ (Type3 glyph procedures)" in rep.inputs_used
+
+    src = _glyph_source()
+    progs = _embedded_programs(tmp / "out.docx")
+    for family, text in (("M5 Test Sans (PDF)", "".join(CFF_TEXT)), ("M5 Test Glyphs (PDF)", "".join(T3_TEXT))):
+        t = progs[family]
+        assert "glyf" in t and t["OS/2"].ulCodePageRange1 and t["OS/2"].fsType == 8
+        cmap = t.getBestCmap()
+        scmap = src.getBestCmap()
+        upm, supm = t["head"].unitsPerEm, src["head"].unitsPerEm
+        for ch in set(text):
+            assert ord(ch) in cmap, (family, ch)
+            # advance as the PDF drew it; outline the same as the source glyph within the curve tolerance
+            assert abs(t["hmtx"][cmap[ord(ch)]][0] / upm - src["hmtx"][scmap[ord(ch)]][0] / supm) < 2 / supm, (family, ch)
+            g, sg = t["glyf"][cmap[ord(ch)]], src["glyf"][scmap[ord(ch)]]
+            if sg.numberOfContours:
+                g.recalcBounds(t["glyf"])
+                assert abs(g.xMax / upm - sg.xMax / supm) < 3 / supm and abs(g.yMax / upm - sg.yMax / supm) < 3 / supm, (family, ch)
+
+
+def test_converted_family_names_fit_windows_face_names():
+    from app.docx.fonts import FACE_NAME_MAX, converted_family
+
+    assert converted_family("Noto Sans") == "Noto Sans (PDF)"
+    long = converted_family("ITC Franklin Gothic Std Book")
+    assert len(long) <= FACE_NAME_MAX and long.endswith(" (PDF)")
+    assert len(converted_family("ITC Franklin Gothic Std Book", 2)) <= FACE_NAME_MAX
+
+
+def test_word_renders_converted_fonts_in_place(converted):
+    """Word draws the converted faces from the package (not a substitute), with the PDF's advances."""
+    from app.docx.measure import text_placement
+    from app.docx.render import docx_to_pdf, word_available
+
+    if not word_available():
+        pytest.skip("Microsoft Word not installed")
+    tmp, _ = converted
+    docx_to_pdf(tmp / "out.docx", tmp / "word.pdf")
+    doc = pymupdf.open(tmp / "word.pdf")
+    by_text = {}
+    for b in doc[0].get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            for s in ln["spans"]:
+                if s["text"].strip():
+                    by_text[s["text"].strip()[:12]] = s["font"]
+    for text in CFF_TEXT + T3_TEXT:
+        assert "WRD_EMBED" in by_text[text[:12]], (text, by_text)
+    data = __import__("json").loads((tmp / "extraction" / "extraction.json").read_text(encoding="utf-8"))
+    placed = text_placement(data, tmp / "word.pdf")
+    assert placed["text_within_1pt_pct"] == 100.0, placed

@@ -9,12 +9,16 @@ original PDF is never opened. Layout decisions are inferred from geometry
 from __future__ import annotations
 
 import copy
+import io
 import json
 import re
 import time
 from pathlib import Path
 
+import pikepdf
+
 from ..reconstruction.engine import AssetReader
+from ..reconstruction.raw_engine import assemble_raw
 from ..schemas import DocxFont, DocxReport, Limitation
 from .fonts import FontSet, obfuscate
 from .fallback import Rasterizer
@@ -93,7 +97,21 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
     t0 = time.perf_counter()
     reader = AssetReader(extraction_dir)
     data = json.loads(reader.read("extraction.json"))
-    fonts = FontSet(data, reader.read)
+    raw_pdf: list = []  # the raw-store PDF, opened on first use (Type3 glyph procedures)
+
+    def raw():
+        if not raw_pdf:
+            try:
+                raw_pdf.append(pikepdf.open(io.BytesIO(assemble_raw(extraction_dir).data)))
+            except Exception:
+                raw_pdf.append(None)
+        return raw_pdf[0]
+
+    try:
+        fonts = FontSet(data, reader.read, raw)
+    finally:
+        if raw_pdf and raw_pdf[0] is not None:
+            raw_pdf[0].close()
     raster = Rasterizer(extraction_dir)
     try:
         model, stats, skipped, limitations = build_model(data, fonts, reader.read, raster)
@@ -225,5 +243,7 @@ def build_docx(extraction_dir: Path, out_path: Path, document_id: str = "", titl
         skipped=dict(sorted(skipped.items())),
         fonts=font_reports,
         limitations=limitations,
-        inputs_used=reader.used + (["raw/store/ (via the raw engine: fallback pictures)"] if raster.used else []),
+        inputs_used=reader.used
+        + (["raw/store/ (via the raw engine: fallback pictures)"] if raster.used else [])
+        + (["raw/store/ (Type3 glyph procedures)"] if fonts.raw_used else []),
     )

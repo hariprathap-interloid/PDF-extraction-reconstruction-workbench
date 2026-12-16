@@ -7,7 +7,7 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 - Both servers: `.\run.bat` (calls `run.ps1`: creates the venv / installs npm packages if missing, uvicorn :8000 with `--reload`, vite :5173 with `/api` proxied). Ctrl+C stops both.
 - Backend only: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
 - Frontend only: `cd frontend && npm run dev`. Type-check with `npx tsc -b`; build with `npm run build`.
-- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (24 tests, ~135 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
+- Tests: `cd backend && .venv/Scripts/python -m pytest -q tests` (27 tests, ~110 s). The `test_word_*` tests and `test_docx_api` drive real Microsoft Word and skip when Word is not installed.
 - Headless pipeline: `backend/.venv/Scripts/python backend/scripts/pipeline.py <pdf> <work_dir> [--engine=raw|json|docx]` prints SSIM per page. `docx` also renders the .docx with Word to `word.pdf` and prints text placement. Use `tmp_out/` as the work dir and delete it afterwards (it is gitignored).
 - Milestone snapshots (Word export): `backend/.venv/Scripts/python backend/scripts/snapshot.py <label> [--code=<backend dir>]` writes `snapshots/<label>/` (gitignored): per corpus document the .docx, Word's render, the engine report and metrics. `--compare <A> <B>` writes `snapshots/compare_<A>_vs_<B>.md`. To snapshot an older commit: `git worktree add --detach <dir> <commit>`, pass `--code=<dir>/backend`, then `git worktree remove`. Take one at the end of every milestone; the user compares milestones with them.
 - Test document: `backend/scripts/make_test_pdf.py` writes `backend/samples/test_document.pdf` (needs `C:/Windows/Fonts`).
@@ -22,11 +22,12 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
   - `page.py`: text (`get_texttrace`), paths/clips/groups (`get_drawings(extended=True)`), images and shadings (`get_image_info` + `get_bboxlog`). Paint order = `seqno`, which equals the bboxlog index.
   - `fonts.py`, `images.py`: assets. `resources.py`: readable raw dumps, inline-image count, soft-mask image list.
   - Also writes `extraction.json` (Pydantic `ExtractionResult`); the Inspector UI needs it.
-- `reconstruction/raw_engine.py` (**default**): writes a new PDF byte by byte from the raw store (stored objects keep their numbers; new catalog, page tree, pages, content streams, xref), then normalises with qpdf. SSIM 1.0 on the whole local corpus.
+- `reconstruction/raw_engine.py` (**default**): writes a new PDF byte by byte from the raw store (stored objects keep their numbers; new catalog, page tree, pages, content streams, xref), then normalises with qpdf. SSIM 1.0 on the whole local corpus. `assemble_raw()` returns the bytes before qpdf, where objects keep the original numbers (qpdf renumbers them).
 - `reconstruction/engine.py` + `fonts.py`: the JSON engine. Rebuilds operators from elements and re-embeds fonts by glyph id. Known gaps: shadings, patterns, soft masks, Type3 fonts.
 - `docx/` (Word export, see `DOCX_EXPORT_PLAN.md`):
   - `engine.py` reads only the extraction dir;
   - `fonts.py` rebuilds a Unicode cmap from the extracted glyphs, embeds TrueType as obfuscated .odttf, and substitutes other fonts with system metrics;
+  - `fontconv.py` converts simple CFF programs and Type3 fonts (filled-path CharProcs, read from the raw store via `assemble_raw`) to TrueType; Type3 subsets of one face (descriptor family/weight/angle) merge into one font;
   - `layout.py` goes from spans to per-line fragments, lines, then paragraphs;
   - `regions.py` finds columns and side-by-side blocks (written as borderless layout tables);
   - `tables.py` detects tables from rules and fills (before regions; a table is one solid box there);
@@ -83,7 +84,11 @@ PDF Extraction & Reconstruction Workbench: upload a digital PDF, extract it, reg
 
 - A texttrace span is one font state, not one line: it can wrap to the next line or jump a column gutter. `layout.split_glyphs` splits it by glyph origin.
 - PDF TrueType subsets usually have no Unicode cmap (only (1,0)). Word picks glyphs by Unicode, so the cmap is rebuilt from the extracted `glyphs` [unicode, gid].
-- Word with `lineRule=exact` puts the baseline at line top + pitch − descent (font winDescent). Measured to within 0.25 pt.
+- Word with `lineRule=exact` puts the baseline at line top + 0.8 × line height, for any font (measured: Arial and Times at 6/10/28 pt, lines of 1.0/1.15/2.0 em, within 0.1 pt). Line height and space before are whole twips, so the layout advances with the rounded values or the error adds up down the page.
+- Embedded fonts Word ignores silently (it substitutes): OS/2 `ulCodePageRange` all 0; family name over 31 characters (LOGFONT face name); a bold face with `usWeightClass` < 600 is used as regular and bolded synthetically. An Office cloud font with the same family (Noto Sans in `%LOCALAPPDATA%\Microsoft\FontCache\4\CloudFonts`) shadows the embedded one, so converted fonts are named `<family> (PDF)` (`fonts.converted_family`, kept within 31 characters).
+- In Word's PDF export, embedded fonts appear as `___WRD_EMBED_SUB_NN`; that is how to check a face was really used.
+- Small spans (≤ 0.85 × the line's size, baseline within 0.5 em, not overlapping) are superscripts/subscripts: they join their line with `w:position`.
+- A justified paragraph's runs carry natural spaces (Word justifies), so its wrap edge is capped at the box edge + `SLACK`; the PDF's stretched lines would otherwise leave room for the next word.
 - WordprocessingML child order is schema-enforced; `tests/test_docx.py` checks pPr, rPr and sectPr order.
 - `New-Object -ComObject Word.Application` starts a separate hidden Word; it does not touch documents the user has open.
 - Where Word wraps depends on run widths, so character spacing is fitted to each fragment's total PDF extent, using the metrics of the font Word will actually use (Arial when there is no plan). `w:spacing` is in whole twips, so the rounding error is carried across runs of about 12 characters.

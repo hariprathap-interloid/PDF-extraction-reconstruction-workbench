@@ -61,6 +61,21 @@ Goal: build an editable Word document (.docx) from the extraction alone (the ori
   - **Open:**
     - a line that starts with a marker-like token ("J. Smith …") always starts a new paragraph, even when it is then kept as text;
     - lists are single-level (nested lists become separate lists with their own indents).
+- **M5 done (font conversion).** `fontconv.py` converts simple CFF programs (charstrings → quadratic TrueType glyphs, PDF advances) and Type3 fonts (filled-path CharProcs through the font matrix, read from the raw store) to TrueType; `fonts.py` repairs and embeds them as `<family> (PDF)`. Type3 subsets of one face are merged.
+  - W-9: 94.51% → 98.43% within 1 pt, SSIM 0.822 → 0.939 (every page up). Chrome: 94.72% → 95.89%, found 1681 → 1684, SSIM 0.923 → 0.959 (every page up). Test 0.928, Skia 0.984, ReportLab 0.987 (all up, all 100% within 1 pt).
+  - **Measured in Word:**
+    - an embedded font is ignored (substituted) when its OS/2 code page ranges are 0 or its family name is over 31 characters;
+    - a bold face with a weight class under 600 is used as regular and bolded synthetically;
+    - an Office cloud font with the same family (Noto Sans) takes precedence over the embedded one, hence the "(PDF)" suffix;
+    - the baseline of an exact-height line is at 0.8 of the line height for any font (the earlier "height − winDescent" rule only held for Arial at its natural line height), and heights are whole twips.
+  - **Also fixed while measuring:** superscripts and footnote marks join their line (`w:position`); justified paragraphs get a wrap edge from the box edge, because Word measures them with natural spaces.
+  - **Tests:** a synthetic page with a CFF font, a Type3 font and an unconvertible Type3 font (`test_docx_converts_cff_and_type3_fonts`, `test_word_renders_converted_fonts_in_place`, `test_converted_family_names_fit_windows_face_names`).
+  - **Open:**
+    - CID-keyed CFF and Type1 programs are still substituted (no sample to verify against);
+    - Type3 procedures that stroke, transform or paint images are substituted;
+    - converted fonts are subsets: typed characters the PDF did not use fall back to another font (the "(PDF)" name keeps an installed full font from taking over, which keeps the layout exact);
+    - Chrome page 16 fine print (19 spans not found, all 5.3 pt);
+    - W-9: 8 spans more than 1 pt off (header cell, line 3b, 4 single spans).
 - **Changes from the plan below:**
   - styles, settings and fontTable are written by one module, `ooxml/parts.py`;
   - the API uses its own routes (`/docx`, `/docx/compare`, ...) rather than `reconstruct?engine=docx`, because the output is a .docx and its comparison is a Word render;
@@ -160,14 +175,14 @@ backend/app/docx/
 
 1. **TrueType.** Strip the `ABCDEF+` subset prefix, rebuild the cmap from the extracted glyph data (unicode → gid) where it is missing, and embed.
 2. **CFF/Type1.** Convert the outlines to TrueType with fontTools (`cu2qu`), add cmap, OS/2, name, post and hmtx, and embed.
-3. **Type3.** Convert the CharProc outlines into TrueType glyphs. Until that is built, use a substitute font and record a `Limitation`.
+3. **Type3.** Convert the CharProc outlines into TrueType glyphs (done for procedures that only fill paths; others are substituted with a `Limitation`).
 4. **Embedding.** Obfuscated `.odttf` files in `word/fonts/`, `w:embedRegular` with a `w:fontKey` in `fontTable.xml`, and `w:embedTrueTypeFonts` in the settings.
 5. **Bold and italic.** Don't set `w:b`/`w:i` when the embedded face is already bold or italic, or Word adds a fake bold on top.
 6. **Known limit.** Embedded subset fonts only contain the characters the PDF used. A newly typed character falls back to another font unless the full font is installed. This is reported as a limitation.
 
 ## Milestones (each measured with SSIM before moving on)
 
-Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`, `m2` (retaken with the Skia and ReportLab samples added; same code), `m3`, `m4`.
+Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and a comparison with the previous one (`--compare`), so it can be checked against the last milestone. Snapshots taken: `m1` (commit 6425ae7), `columns`, `m2` (retaken with the Skia and ReportLab samples added; same code), `m3`, `m4`, `m5`.
 
 | # | Scope | Done when |
 |---|---|---|
@@ -175,7 +190,7 @@ Each milestone ends with a snapshot (`backend/scripts/snapshot.py <label>`) and 
 | M2 (done) | table detection and Word tables | W-9 grid becomes editable tables; adding a row reflows the page |
 | M3 (done) | images, anchored shapes, gradients, picture fallback | the Chrome report's visuals are present and every fallback is listed |
 | M4 (done) | lists, headers and footers (multiple columns done early, see Status) | corpus documents are structured correctly |
-| M5 | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
+| M5 (done) | CFF → TrueType and Type3 → TrueType font conversion | W-9 and Chrome render in their original fonts |
 | Later | equations (OMML) | none yet |
 
 ## Units

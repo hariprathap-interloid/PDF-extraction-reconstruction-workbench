@@ -7,8 +7,10 @@ records ``[unicode, glyph id, ...]`` per glyph. Glyph names (AGL) fill in
 glyphs that were not observed. The repaired program is embedded obfuscated
 (.odttf, ECMA-376 Part 1, 17.8.1).
 
-Fonts that cannot be embedded yet (CFF/Type1, Type3, not embedded) use a
-substitute family. Width metrics for substitutes are read from the system's
+CFF programs and Type3 fonts made of filled paths are converted to TrueType
+first (``fontconv.py``); Type3 subsets of one face are merged into one font.
+Fonts of an installed family, fonts that are not embedded and programs that
+cannot be converted use a substitute family. Width metrics for substitutes are read from the system's
 copy of that family (metrics only), so run widths can still be fitted to the
 PDF.
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import statistics
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -30,6 +33,7 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 
 from ..schemas import DocxFont
+from .fontconv import Type3Font, Unsupported, cff_to_ttf, read_type3, same_glyph, type3_to_ttf
 
 REQUIRED_TABLES = ("head", "hhea", "hmtx", "maxp", "glyf", "loca", "OS/2")
 
@@ -144,6 +148,8 @@ class FontPlan:
     cmap_entries: int = 0
     notes: list[str] = field(default_factory=list)
     flags: dict[str, bool] = field(default_factory=dict)  # serif / mono (for fontTable)
+    group: str | None = None  # Type3 subsets merged into one face share it
+    source: tuple | None = None  # (TrueType program before repair, observed unicode -> gid)
 
     def report(self, embedded_file: str | None) -> DocxFont:
         return DocxFont(
@@ -238,6 +244,13 @@ def _set_style_bits(t: TTFont, bold: bool, italic: bool) -> None:
         sel |= 0x40
     os2.fsSelection = sel
     t["head"].macStyle = (1 if bold else 0) | (2 if italic else 0)
+    # Windows matches a bold request by weight: a bold face must not say 400
+    if bold and os2.usWeightClass < 600:
+        os2.usWeightClass = 700
+    elif not bold and os2.usWeightClass >= 600:
+        os2.usWeightClass = 400
+    if italic and not t["post"].italicAngle if "post" in t else False:
+        t["post"].italicAngle = -12.0
 
 
 def build_unicode_cmap(t: TTFont, observed: dict[int, int]) -> tuple[dict[int, str], list[str]]:
@@ -294,6 +307,19 @@ def repair_truetype(buf: bytes, observed: dict[int, int], family: str, style: st
     t["cmap"] = cmap
     _set_names(t, family, style)
     _set_style_bits(t, bold, italic)
+    os2 = t["OS/2"]
+    if os2.version >= 1 and not os2.ulCodePageRange1 and not os2.ulCodePageRange2:
+        # Windows decides which character sets a font serves from these ranges; a
+        # converted program has none, and Word then does not use the embedded copy
+        os2.recalcUnicodeRanges(t)
+        os2.recalcCodePageRanges(t)
+        if not os2.ulCodePageRange1 and not os2.ulCodePageRange2:
+            os2.ulCodePageRange1 = 1  # Latin 1
+    name = t["name"]
+    for nid, val in ((3, f"PDFX:{family}-{style}"), (5, "Version 1.000")):
+        if not name.getName(nid, 3, 1, 0x409):
+            name.setName(val, nid, 3, 1, 0x409)
+            name.setName(val, nid, 1, 0, 0)
     if "post" not in t:
         post = newTable("post")
         post.formatType = 3.0
@@ -333,11 +359,15 @@ _XREF_NAME = re.compile(r"\((\d+) 0 R\)")
 class FontSet:
     """Decides, per extracted font, how the .docx renders it."""
 
-    def __init__(self, data: dict, read_asset):
+    def __init__(self, data: dict, read_asset, raw=None):
+        """raw: callable returning the raw-store PDF (pikepdf, original object
+        numbers) or None; Type3 glyph procedures are read from it."""
         self.plans: dict[str, FontPlan] = {}
+        self.raw_used = False
         self.ids = {f["id"] for f in data["fonts"]}
         texts = [e for e in data["elements"] if e["type"] == "text"]
         observed: dict[str, dict[int, int]] = defaultdict(dict)
+        advs: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))  # gid -> advance per em
         span_flags: dict[str, Counter] = defaultdict(Counter)
         for e in texts:
             fid = self.font_id(e)
@@ -348,32 +378,40 @@ class FontSet:
                 uc, gid = g[0], g[1]
                 if uc > 0 and gid is not None and gid >= 0:
                     observed[fid].setdefault(uc, gid)
+                    if g[4] and P["font_size"]["value"]:
+                        advs[fid][gid].append(g[4] / P["font_size"]["value"])
             n = P["glyph_count"]["value"]
             for k in ("bold", "italic", "serif", "monospace"):
                 if P[k]["value"]:
                     span_flags[fid][k] += n
             span_flags[fid]["_n"] += n
+        self.adv = {fid: {gid: statistics.median(v) for gid, v in m.items()} for fid, m in advs.items()}
+        self.type3 = self._type3_faces(data, observed, span_flags, raw)
         taken: dict[tuple[str, bool, bool], str] = {}
         for f in data["fonts"]:
-            plan = self._plan(f, observed.get(f["id"], {}), span_flags.get(f["id"], Counter()), read_asset)
+            plan = self.type3.get(f["id"]) or self._plan(f, observed.get(f["id"], {}), span_flags.get(f["id"], Counter()), read_asset)
             key = (plan.family.lower(), plan.bold, plan.italic)
-            if plan.strategy == "embedded" and key in taken and taken[key] != plan.font_id:
+            owner = plan.group or plan.font_id
+            if plan.strategy == "embedded" and key in taken and taken[key] != owner:
                 # a second subset of the same face: give it its own family so its glyphs are used
                 k = 2
-                while (f"{plan.family} {k}".lower(), plan.bold, plan.italic) in taken:
+                while (fit_face_name(plan.family, f" {k}").lower(), plan.bold, plan.italic) in taken:
                     k += 1
-                new_family = f"{plan.family} {k}"
+                new_family = fit_face_name(plan.family, f" {k}")
                 plan.notes.append(
                     f"Another subset of '{plan.family}' is embedded already; this subset is embedded as family '{new_family}'."
                 )
                 plan.family = new_family
                 style = _style_name(plan.bold, plan.italic)
-                plan.program, _, _, _ = repair_truetype(
-                    read_asset(f["asset"]), observed.get(f["id"], {}), new_family, style, plan.bold, plan.italic
-                )
+                src, obs = plan.source or (read_asset(f["asset"]), observed.get(f["id"], {}))
+                if plan.program is not None:
+                    plan.program, _, _, _ = repair_truetype(src, obs, new_family, style, plan.bold, plan.italic)
+                for other in self.type3.values():  # the rest of a merged face follows its program
+                    if plan.group and other.group == plan.group:
+                        other.family = new_family
                 key = (plan.family.lower(), plan.bold, plan.italic)
             if plan.strategy == "embedded":
-                taken[key] = plan.font_id
+                taken[key] = owner
             self.plans[f["id"]] = plan
 
     def _plan(self, f: dict, observed: dict[int, int], flags: Counter, read_asset) -> FontPlan:
@@ -419,20 +457,122 @@ class FontSet:
                 return plan
             except Exception as exc:  # fall back to a substitute, and say why
                 plan.notes.append(f"TrueType program could not be embedded ({exc}); substituted.")
+        if f.get("strategy") == "simple-cff" and f.get("asset"):
+            installed = self._installed(_prop(f, "fontFamily") or ps_fam, ps_fam)
+            if installed:
+                plan.family = installed
+                plan.notes.append(f"Substituted with the installed '{installed}': the PDF's CFF program is that family.")
+                plan.metrics = _system_metrics(plan.family, plan.bold, plan.italic)
+                return plan
+            try:
+                fam = converted_family(_prop(f, "fontFamily") or family_from_ps(ps_fam))
+                fm = _prop(f, "program_font_matrix") or [0.001]
+                upm = 1 / float(fm[0]) if fm and float(fm[0]) else 1000.0
+                adv = {gid: a * upm for gid, a in self.adv.get(f["id"], {}).items()}
+                asc, desc = _num(_prop(f, "ascent")), _num(_prop(f, "descent"))
+                ttf = cff_to_ttf(read_asset(f["asset"]), adv, asc, desc, fam)
+                plan.family = fam
+                style = _style_name(plan.bold, plan.italic)
+                plan.program, plan.metrics, plan.cmap_entries, notes = repair_truetype(ttf, observed, fam, style, plan.bold, plan.italic)
+                plan.source = (ttf, observed)
+                plan.notes += [CONVERTED_CFF, *notes]
+                plan.strategy = "embedded"
+                return plan
+            except Exception as exc:  # substitute, and say why
+                plan.notes.append(f"CFF program could not be converted to TrueType ({exc}); substituted.")
         plan.family = substitute_family(ps_fam, serif, mono)
         why = {
-            "simple-cff": "CFF font program (conversion to TrueType is planned, M5)",
-            "cid-cff": "CFF font program (conversion to TrueType is planned, M5)",
-            "simple-type1": "Type1 font program (conversion to TrueType is planned, M5)",
+            "simple-cff": "CFF font program",
+            "cid-cff": "CID-keyed CFF font program (its glyph ids are CIDs; conversion is not verified on a sample)",
+            "simple-type1": "Type1 font program (conversion is not implemented: no sample)",
             "reference": "font not embedded in the PDF",
-            "substitute": "Type3 font (glyph procedures; conversion is planned, M5)" if f.get("subtype") == "Type3" else "font program not usable",
+            "substitute": "Type3 font that no text uses" if f.get("subtype") == "Type3" else "font program not usable",
         }.get(f.get("strategy", ""), "font program not usable")
-        if not any(n.startswith("TrueType program could not") for n in plan.notes):
+        if not any(n.startswith(("TrueType program could not", "CFF program could not")) for n in plan.notes):
             plan.notes.append(f"Substituted with '{plan.family}': {why}.")
         plan.metrics = _system_metrics(plan.family, plan.bold, plan.italic)
         if plan.metrics is None:
             plan.notes.append("No local metrics for the substitute family; run widths are not fitted.")
         return plan
+
+    @staticmethod
+    def _installed(*names: str) -> str | None:
+        """The installed Windows family a PDF family name stands for, if any."""
+        for n in names:
+            fam = family_from_ps(re.sub(r"\s+", "", n or ""))
+            if fam in SYSTEM_FILES and _system_metrics(fam, False, False) is not None:
+                return fam
+        return None
+
+    def _type3_faces(self, data: dict, observed, span_flags, raw) -> dict[str, FontPlan]:
+        """Plans for Type3 fonts: subsets of one face (descriptor family, weight,
+        italic angle, fixed pitch) are converted and merged into one TrueType font,
+        as long as their glyphs agree; a subset whose glyphs differ gets a face of its own."""
+        groups: dict[tuple, list[dict]] = defaultdict(list)
+        for f in data["fonts"]:
+            if f.get("subtype") != "Type3" or not observed.get(f["id"]):
+                continue
+            fam = (_prop(f, "fontFamily") or f["base_name"] or f["name"]).strip()
+            groups[(fam, str(_prop(f, "fontWeight") or ""), str(_prop(f, "italicAngle") or "0"), bool(_prop(f, "fixed_pitch")))].append(f)
+        plans: dict[str, FontPlan] = {}
+        pdf = None
+        for (fam, weight, angle, mono), fonts in groups.items():
+            try:
+                bold = float(weight) >= 600
+            except ValueError:
+                bold = False
+            italic = _num(angle) not in (None, 0.0)
+            style = _style_name(bold, italic)
+
+            def plan_for(f, family, strategy):
+                return FontPlan(
+                    font_id=f["id"], pdf_name=f["name"], family=family, bold=bold, italic=italic, strategy=strategy,
+                    subset=True, flags={"serif": bool(_prop(f, "serif")), "mono": mono},
+                )
+
+            installed = self._installed(fam)
+            if installed:
+                for f in fonts:
+                    p = plans[f["id"]] = plan_for(f, installed, "substitute")
+                    p.notes.append(f"Type3 glyphs of the installed family '{installed}': the installed font is used.")
+                    p.metrics = _system_metrics(installed, bold, italic)
+                continue
+            if pdf is None:
+                pdf = raw() if raw is not None else None
+            faces: list[list[tuple[dict, Type3Font]]] = []
+            for f in fonts:
+                try:
+                    if pdf is None:
+                        raise Unsupported("the raw store is not available")
+                    self.raw_used = True
+                    t3 = read_type3(pdf.get_object((int(f["xref"]), 0)), observed[f["id"]], self.adv.get(f["id"], {}))
+                except Exception as exc:
+                    p = plans[f["id"]] = plan_for(f, substitute_family(fam, bool(_prop(f, "serif")), mono), "substitute")
+                    p.notes.append(f"Type3 font could not be converted to TrueType ({exc}); substituted with '{p.family}'.")
+                    p.metrics = _system_metrics(p.family, bold, italic)
+                    continue
+                for face in faces:
+                    if all(same_glyph(g, other.glyphs[u]) for _, other in face for u, g in t3.glyphs.items() if u in other.glyphs):
+                        face.append((f, t3))
+                        break
+                else:
+                    faces.append([(f, t3)])
+            for k, face in enumerate(faces):
+                family = converted_family(fam, k + 1)
+                group = f"type3:{fam}:{weight}:{angle}:{mono}:{k}"
+                ttf, mapping = type3_to_ttf([t3 for _, t3 in face], family)
+                program, metrics, n, notes = repair_truetype(ttf, mapping, family, style, bold, italic)
+                for i, (f, _) in enumerate(face):
+                    p = plans[f["id"]] = plan_for(f, family, "embedded")
+                    p.group, p.metrics, p.cmap_entries = group, metrics, n
+                    if i == 0:
+                        p.program, p.source = program, (ttf, mapping)
+                        p.notes += [CONVERTED_TYPE3 + (f" {len(face)} subsets merged into one face." if len(face) > 1 else ""), *notes]
+                    else:
+                        p.notes.append(f"Type3 subset merged into the face embedded for {face[0][0]['id']}.")
+                    if k:
+                        p.notes.append(f"Its glyphs differ from another subset of '{fam}', so it is embedded as family '{family}'.")
+        return plans
 
     def font_id(self, e: dict) -> str | None:
         """The text element's font: its resource link, or - when the extractor
@@ -449,6 +589,40 @@ class FontSet:
 
     def get(self, font_id: str | None) -> FontPlan | None:
         return self.plans.get(font_id) if font_id else None
+
+
+CONVERTED_SUFFIX = " (PDF)"
+FACE_NAME_MAX = 31  # Windows face names (LOGFONT) hold 31 characters; Word cannot select a longer family
+
+
+def fit_face_name(base: str, suffix: str = "") -> str:
+    """base + suffix within FACE_NAME_MAX characters (the base is shortened)."""
+    return f"{base.strip()[: FACE_NAME_MAX - len(suffix)].rstrip()}{suffix}"
+
+
+def converted_family(name: str, k: int = 1) -> str:
+    """A converted font is the PDF's subset in the PDF's version. Under its own name
+    a copy installed on the reader's machine (or an Office cloud font, such as
+    Noto Sans) would be used instead, with other widths, and the lines would move:
+    so its family name says where it comes from."""
+    return fit_face_name(name, CONVERTED_SUFFIX + (f" {k}" if k > 1 else ""))
+
+
+CONVERTED_CFF = (
+    "Converted from CFF to TrueType (curves approximated within 1 font unit). A CFF program has no licence bits: "
+    "embedded as 'editable' (OS/2 fsType 8), as the PDF embedded it."
+)
+CONVERTED_TYPE3 = (
+    "Type3 glyph procedures (filled paths) converted to TrueType outlines (curves approximated within 1 font unit), "
+    "embedded as 'editable' (OS/2 fsType 8)."
+)
+
+
+def _num(v) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _style_name(bold: bool, italic: bool) -> str:
